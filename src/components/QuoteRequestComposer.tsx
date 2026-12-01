@@ -11,7 +11,9 @@ import { createQuoteRequestFn } from '~/fn/quote-requests'
 import { AppUserSearch } from '~/components/QuoteUserLinker'
 import {
   EMPTY_TIMING,
+  QuoteCampaignField,
   QuoteOriginField,
+  campaignTooLong,
   QuoteTimingFields,
   timingIncomplete,
   timingPayload,
@@ -83,6 +85,7 @@ export function QuoteRequestComposer() {
   const [locationProvince, setLocationProvince] = useState('')
   const [timing, setTiming] = useState<QuoteTimingState>(EMPTY_TIMING)
   const [origin, setOrigin] = useState<QuoteRequestOrigin | ''>('')
+  const [campaign, setCampaign] = useState('')
   // Avisos que viven afuera del panel (el pedido ya se creó).
   const [vehicleNote, setVehicleNote] = useState<string | null>(null)
 
@@ -102,7 +105,7 @@ export function QuoteRequestComposer() {
     locationAddress.trim() === '' && (locationLocality.trim() !== '' || locationProvince.trim() !== '')
 
   const canSubmit =
-    contactPhone.trim() !== '' && description.trim() !== '' && !zoneIncomplete && origin !== '' && !timingIncomplete(timing)
+    contactPhone.trim() !== '' && description.trim() !== '' && !zoneIncomplete && origin !== '' && !timingIncomplete(timing) && !campaignTooLong(campaign)
 
   function reset() {
     setChannel('whatsapp')
@@ -118,6 +121,7 @@ export function QuoteRequestComposer() {
     setLocationProvince('')
     setTiming(EMPTY_TIMING)
     setOrigin('')
+    setCampaign('')
     setLinkUser(null)
     setPickingUser(false)
     setError(null)
@@ -159,6 +163,7 @@ export function QuoteRequestComposer() {
           locationProvince: locationProvince.trim() === '' ? undefined : locationProvince.trim(),
           ...timingPayload(timing),
           origin: origin as QuoteRequestOrigin,
+          campaign: campaign.trim() === '' ? undefined : campaign,
         },
       })
 
@@ -180,7 +185,7 @@ export function QuoteRequestComposer() {
       }
       if (!created.extrasSaved)
         setVehicleNote(
-          `AL-${created.publicNumber} creado, pero «para cuándo», «repuestos» u «origen» no se guardaron: falta la migración 036 en esta base.`,
+          `AL-${created.publicNumber} creado, pero «para cuándo», «repuestos», «origen» o «campaña» no se guardaron: falta la migración 036 o la 046 en esta base.`,
         )
       else if (created.vehicleIdentified === 'resolved')
         setVehicleNote(`AL-${created.publicNumber}: el vehículo se identificó solo por la patente (ya estaba consultada).`)
@@ -478,6 +483,8 @@ export function QuoteRequestComposer() {
             <QuoteTimingFields idPrefix="qrc" value={timing} onChange={setTiming} disabled={busy} />
 
             <QuoteOriginField id="qrc-origin" value={origin} onChange={setOrigin} disabled={busy} required />
+
+            <QuoteCampaignField id="qrc-campaign" value={campaign} onChange={setCampaign} disabled={busy} />
 
             <section className="space-y-1.5">
               <label

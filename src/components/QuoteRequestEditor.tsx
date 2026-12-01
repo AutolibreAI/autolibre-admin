@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { MapPin, Pencil } from 'lucide-react'
 import {
+  normalizeQuoteCampaign,
   quoteChannelLabel,
   readableQuoteRequestDataError,
   type QuoteRequestDetail,
@@ -12,7 +13,9 @@ import {
 import { updateQuoteRequestFn } from '~/fn/quote-requests'
 import {
   EMPTY_TIMING,
+  QuoteCampaignField,
   QuoteOriginField,
+  campaignTooLong,
   QuoteTimingFields,
   timingIncomplete,
   timingPayload,
@@ -64,6 +67,7 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
   const [declaredAmount, setDeclaredAmount] = useState('')
   const [timing, setTiming] = useState<QuoteTimingState>(EMPTY_TIMING)
   const [origin, setOrigin] = useState<QuoteRequestOrigin | ''>('')
+  const [campaign, setCampaign] = useState('')
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -91,6 +95,7 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
         : EMPTY_TIMING,
     )
     setOrigin(detail.origin.available ? ((detail.origin.origin ?? '') as QuoteRequestOrigin | '') : '')
+    setCampaign(detail.attribution?.campaign ?? '')
     setError(null)
   }
 
@@ -103,7 +108,14 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
     contactPhone.trim() !== '' &&
     description.trim() !== '' &&
     (!plateRequired || plate.trim() !== '') &&
-    (!detail.timingWritable || !timingIncomplete(timing))
+    (!detail.timingWritable || !timingIncomplete(timing)) &&
+    (!detail.campaignWritable || !campaignTooLong(campaign))
+
+  // La campaña viaja SÓLO si cambió: guardar el resto del formulario no
+  // reescribe la que mandó la web.
+  const campaignChanged =
+    detail.campaignWritable &&
+    normalizeQuoteCampaign(campaign) !== normalizeQuoteCampaign(detail.attribution?.campaign ?? '')
 
   async function save() {
     if (!canSave || inFlight.current) return
@@ -131,6 +143,7 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
           // Sin la 036 (o sin la 0143) no viajan: el servidor no los toca.
           ...(detail.timingWritable ? timingPayload(timing) : {}),
           ...(detail.origin.available && detail.enteredManually ? { origin: origin === '' ? null : origin } : {}),
+          ...(campaignChanged ? { campaign } : {}),
         },
       })
       await router.invalidate()
@@ -267,6 +280,18 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
             {detail.origin.available && detail.enteredManually ? (
               <Group title="Origen">
                 <QuoteOriginField id="qre-origin" value={origin} onChange={setOrigin} disabled={busy} />
+              </Group>
+            ) : null}
+
+            {detail.campaignWritable ? (
+              <Group title="Campaña">
+                <QuoteCampaignField id="qre-campaign" value={campaign} onChange={setCampaign} disabled={busy} />
+                {!detail.enteredManually && detail.attribution?.campaign ? (
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    Ésta la trajo el link de la web. Cambiala sólo si sabés que es otra: el valor anterior queda en la
+                    auditoría.
+                  </p>
+                ) : null}
               </Group>
             ) : null}
 

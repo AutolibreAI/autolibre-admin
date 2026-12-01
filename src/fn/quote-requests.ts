@@ -19,6 +19,7 @@ import {
   closeQuoteRequest,
   createQuoteRequest,
   findQuoteRequestDetail,
+  listQuoteCampaigns,
   listQuoteRequestRubros,
   listQuoteRequests,
   markQuoteRequestAnswered,
@@ -121,6 +122,21 @@ export const getQuoteRequestFn = createServerFn({ method: 'GET' })
     const detail = await findQuoteRequestDetail(data.quoteRequestId, { signal })
     if (!detail) throw new Error(`NOT_FOUND:${data.quoteRequestId}`)
     return { availability, detail }
+  })
+
+/**
+ * Las campañas ya usadas (`raw_submission.attribution.utm_campaign`), para el
+ * `<datalist>` de «Campaña» en el alta a mano y en «Editar datos» (046). Se
+ * pide al abrir el formulario, no en el loader: ninguna de las dos pantallas
+ * la necesita para pintar. Sin tabla, lista vacía.
+ */
+export const listQuoteCampaignsFn = createServerFn({ method: 'GET' })
+  .middleware([adminMiddleware])
+  .handler(async (): Promise<Array<string>> => {
+    const signal = requestSignal()
+    const availability = await quoteRequestsAvailability({ signal })
+    if (!availability.available) return []
+    return listQuoteCampaigns()
   })
 
 // ── Escrituras ───────────────────────────────────────────────────────────────

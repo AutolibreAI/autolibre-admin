@@ -17,6 +17,7 @@ import {
   quoteRequestDetailSearchSchema,
   quoteRequestIdSchema,
   quoteUserOutcomeLabel,
+  type QuoteAttribution,
   type QuoteRequestDetail,
   whatsappOptInLabel,
 } from '~/lib/quote-requests'
@@ -899,8 +900,77 @@ function ChannelBanner({ detail: d }: { detail: QuoteRequestDetail }) {
             <dd className="font-medium">{whatsappOptInLabel(whatsappOptInMock(d.id))}</dd>
           </div>
         </dl>
+        {d.attribution ? <AttributionBlock attribution={d.attribution} enteredManually={d.enteredManually} /> : null}
         {!hasAccount ? <QuoteUserLinker quoteRequestId={d.id} /> : null}
       </div>
+    </div>
+  )
+}
+
+/**
+ * `raw_submission.attribution`, de sólo lectura: lo que guarda la landing (UTM,
+ * click ids, landing y referrer) o la campaña cargada a mano (046). Va al lado
+ * del canal y del «Origen» de la 036 (subtítulo), pero NO los mezcla: origen es
+ * por dónde se enteró, esto es qué link/campaña lo trajo. Los click ids no se
+ * imprimen: sólo si están.
+ */
+function AttributionBlock({
+  attribution: a,
+  enteredManually,
+}: {
+  attribution: QuoteAttribution
+  enteredManually: boolean
+}) {
+  const utm: Array<[string, string | null]> = [
+    ['Fuente', a.source],
+    ['Medio', a.medium],
+    ['Campaña', a.campaign],
+    ['Contenido', a.content],
+    ['Término', a.term],
+  ]
+  return (
+    <div className="mt-3 border-t border-border pt-3">
+      <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+        {enteredManually ? 'Atribución (cargada a mano)' : 'Origen web · atribución'}
+      </p>
+      <dl className="mt-1.5 flex flex-wrap gap-x-5 gap-y-1 text-sm">
+        {utm
+          .filter(([, v]) => v !== null)
+          .map(([label, v]) => (
+            <div key={label} className="flex min-w-0 gap-1.5">
+              <dt className="text-muted-foreground">{label}:</dt>
+              <dd className="break-all font-mono font-medium">{v}</dd>
+            </div>
+          ))}
+        {a.hasGclid ? (
+          <div className="flex gap-1.5" title="Vino con un click id de Google Ads (no se muestra).">
+            <dt className="text-muted-foreground">gclid</dt>
+            <dd className="font-medium">✓</dd>
+          </div>
+        ) : null}
+        {a.hasFbclid ? (
+          <div className="flex gap-1.5" title="Vino con un click id de Meta (no se muestra).">
+            <dt className="text-muted-foreground">fbclid</dt>
+            <dd className="font-medium">✓</dd>
+          </div>
+        ) : null}
+      </dl>
+      {a.landingUrl || a.referrer ? (
+        <dl className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
+          {a.landingUrl ? (
+            <div className="flex min-w-0 gap-1.5">
+              <dt className="shrink-0">Entró por:</dt>
+              <dd className="break-all font-mono">{a.landingUrl}</dd>
+            </div>
+          ) : null}
+          {a.referrer ? (
+            <div className="flex min-w-0 gap-1.5">
+              <dt className="shrink-0">Referrer:</dt>
+              <dd className="break-all font-mono">{a.referrer}</dd>
+            </div>
+          ) : null}
+        </dl>
+      ) : null}
     </div>
   )
 }

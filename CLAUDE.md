@@ -624,6 +624,12 @@ Reglas que salen de esto y no son negociables:
    **Al 2026-11-26 la 042 (aviso del cambio del plan gratis, `ops.partner_free_plan_notice`) dio 32/32 en
    una réplica PGlite (`tmp/run-042.mjs`) — NO aplicada en ninguna base.** Sin ella
    `/partners/plan-gratis` dice qué falta y no escribe → `.claude/rules/partner-free-plan-notice.md`.
+   **Al 2026-12-01 la 046 (la campaña de un pedido, `ops.set_quote_request_campaign`: MERGE de
+   `raw_submission.attribution.utm_campaign`, la clave que escribe la landing) dio 20/20 en una
+   réplica PGlite (`tmp/run-046.mjs`, rojo sin la 046) — NO aplicada en ninguna base.** Es la única
+   escritura del panel sobre `raw_submission`, acotada a esa clave (ver la cabecera de la 046). Sin
+   ella «Campaña» no aparece en «Editar datos» y el alta a mano avisa que no la guardó; el bloque
+   «Origen web · atribución» de la ficha se lee igual.
    **Corregido el 2026-11-02: en producción están aplicadas de la 001 a la 024**, todas
    (`ops.schema_migrations`, `doadmin`, puerto 25060). Todos los "NO aplicada" de arriba (010 a 024)
    quedaron viejos para producción; para DEV no se relevó. Lo mismo con

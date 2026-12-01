@@ -189,6 +189,36 @@ export const QUOTE_REQUEST_ORIGIN_LABELS: Record<QuoteRequestOrigin, string> = {
 
 export const quoteOriginLabel = (v: string) => labelOf(QUOTE_REQUEST_ORIGIN_LABELS, v)
 
+/**
+ * La campaña de un pedido (046): `raw_submission.attribution.utm_campaign`, la
+ * MISMA clave que escribe la landing, así un pedido de WhatsApp cargado a mano
+ * y uno web de la misma campaña se cuentan juntos. No es el «Origen» de arriba
+ * (canal por el que se enteró): es la pieza concreta («antes-de-la-ruta»).
+ */
+export const QUOTE_CAMPAIGN_MAX = 100
+
+/**
+ * Espejo de `ops._normalize_quote_campaign` (046): trim, sin acentos (ñ → n),
+ * minúsculas, espacios → guion. `''` = sin campaña. El SP vuelve a normalizar:
+ * manda el SQL.
+ */
+export function normalizeQuoteCampaign(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, '-')
+}
+
+const campaignField = z
+  .string()
+  .max(300)
+  .refine(
+    (s) => normalizeQuoteCampaign(s).length <= QUOTE_CAMPAIGN_MAX,
+    `La campaña tiene hasta ${QUOTE_CAMPAIGN_MAX} caracteres.`,
+  )
+
 export const quoteTimingLabel = (v: string) => labelOf(QUOTE_REQUEST_TIMING_LABELS, v)
 export const quotePartsSupplyLabel = (v: string) => labelOf(QUOTE_REQUEST_PARTS_SUPPLY_LABELS, v)
 
@@ -686,6 +716,9 @@ export function readableQuoteRequestError(cause: unknown): string {
  */
 export const QUOTE_EDIT_UNAVAILABLE = 'QUOTE_EDIT_UNAVAILABLE'
 
+/** Sentinela de la edición cuando la base no tiene `ops.set_quote_request_campaign` (046). */
+export const QUOTE_CAMPAIGN_UNAVAILABLE = 'QUOTE_CAMPAIGN_UNAVAILABLE'
+
 /**
  * Las sentinelas de los datos de un pedido — las comparten el alta
  * (`ops.create_quote_request`) y la edición (`ops.update_quote_request`),
@@ -717,6 +750,11 @@ export function readableQuoteRequestDataError(raw: string): string {
   if (raw.includes('INVALID_PREFERRED_DATE')) return 'Esa fecha no es válida.'
   if (raw.includes('INVALID_TIMING') || raw.includes('INVALID_PARTS_SUPPLY') || raw.includes('INVALID_ORIGIN'))
     return 'Ese valor no existe en la base. Recargá la pantalla.'
+  if (raw.includes(QUOTE_CAMPAIGN_UNAVAILABLE))
+    return 'Los datos del pedido se guardaron, pero la campaña necesita la migración 046 en esta base.'
+  if (raw.includes('CAMPAIGN_TOO_LONG')) return `La campaña tiene hasta ${QUOTE_CAMPAIGN_MAX} caracteres.`
+  if (raw.includes('RAW_SUBMISSION_NOT_OBJECT') || raw.includes('ATTRIBUTION_NOT_OBJECT'))
+    return 'Lo que llegó con este pedido (raw_submission) no tiene la forma esperada: la campaña no se guardó para no pisarlo.'
   return readableQuoteRequestError(raw)
 }
 
@@ -807,6 +845,8 @@ export const createQuoteRequestSchema = z.object({
   ...timingFields,
   /** De dónde vino (036). Obligatorio en el alta a mano. */
   origin: z.enum(QUOTE_REQUEST_ORIGINS, { error: 'Elegí de dónde vino el pedido.' }),
+  /** Campaña (046), opcional. Se normaliza en el SP; vacía = sin campaña. */
+  campaign: campaignField.optional(),
 }).superRefine(checkTimingDate)
 export type CreateQuoteRequestInput = z.infer<typeof createQuoteRequestSchema>
 
@@ -842,6 +882,11 @@ export const updateQuoteRequestSchema = z.object({
    */
   ...timingFields,
   origin: z.enum(QUOTE_REQUEST_ORIGINS).nullable().optional(),
+  /**
+   * Campaña (046). Ausente = no se toca (el formulario la manda sólo si
+   * cambió, para no reescribir la de la web); `''`/`null` la borra.
+   */
+  campaign: campaignField.nullable().optional(),
 }).superRefine(checkTimingDate)
 export type UpdateQuoteRequestInput = z.infer<typeof updateQuoteRequestSchema>
 
@@ -1087,6 +1132,13 @@ export interface QuoteRequestDetail extends QuoteRequestListItem {
    * `available: false` = la base no tiene la 036.
    */
   origin: { available: false } | { available: true; origin: string | null }
+  /**
+   * La atribución de campaña de `raw_submission.attribution` (la guarda la
+   * landing; la campaña también se carga a mano, 046). `null` = no hay.
+   */
+  attribution: QuoteAttribution | null
+  /** ¿Se puede escribir la campaña? (046) */
+  campaignWritable: boolean
   /** ¿Se pueden cargar «para cuándo» y repuestos? (0143 del backend + 036). */
   timingWritable: boolean
   /**
@@ -1096,6 +1148,23 @@ export interface QuoteRequestDetail extends QuoteRequestListItem {
    * identificado. `writable` = la base tiene la 036 para guardarlo.
    */
   vehicleSuggestion: { text: string; source: 'catalog' | 'lookup'; writable: boolean } | null
+}
+
+/**
+ * `raw_submission.attribution`, de sólo lectura. Los click ids (`gclid`,
+ * `fbclid`) NO viajan: sólo si están. `null` en un campo = no vino.
+ */
+export interface QuoteAttribution {
+  source: string | null
+  medium: string | null
+  campaign: string | null
+  content: string | null
+  term: string | null
+  hasGclid: boolean
+  hasFbclid: boolean
+  landingUrl: string | null
+  referrer: string | null
+  capturedAt: string | null
 }
 
 export interface QuoteTemplateFacts {

@@ -9,7 +9,10 @@ import { lookupDtc } from './dtc-catalog'
 import { METRICS_TZ, type GrowthUnit } from '~/lib/ops'
 import {
   AI_SERVICE_LOW_SCORE,
+  QUOTE_CAMPAIGN_UNAVAILABLE,
   QUOTE_UNCONTACTED_AFTER_HOURS,
+  normalizeQuoteCampaign,
+  type QuoteAttribution,
   type AddQuoteRequestInternalNoteInput,
   type CloseQuoteRequestInput,
   type CreateQuoteRequestInput,
@@ -368,6 +371,76 @@ async function readOrigin(id: string, available: boolean): Promise<QuoteRequestD
   )
   return { available: true, origin: row?.origin ?? null }
 }
+
+// ── Migración 046: la campaña (`raw_submission.attribution.utm_campaign`) ────
+
+/** ¿Está `ops.set_quote_request_campaign`? Por firma, como la 036. */
+export async function quoteCampaignAvailable(): Promise<boolean> {
+  const row = await sqlOne<{ ok: boolean }>(
+    `select to_regprocedure('ops.set_quote_request_campaign(uuid,uuid,text,text)') is not null as ok`,
+  )
+  return row?.ok === true
+}
+
+/**
+ * `raw_submission.attribution` → lo que muestra la ficha. Tolerante: una clave
+ * que no es string se ignora, y sin ninguna clave útil es `null` (la ficha
+ * esconde el bloque). Los click ids no salen: sólo si están.
+ */
+export function readAttribution(raw: unknown): QuoteAttribution | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const a = (raw as Record<string, unknown>).attribution
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return null
+  const rec = a as Record<string, unknown>
+  const str = (k: string): string | null => {
+    const v = rec[k]
+    return typeof v === 'string' && v.trim() !== '' ? v.trim() : null
+  }
+  const out: QuoteAttribution = {
+    source: str('utm_source'),
+    medium: str('utm_medium'),
+    campaign: str('utm_campaign'),
+    content: str('utm_content'),
+    term: str('utm_term'),
+    hasGclid: str('gclid') !== null,
+    hasFbclid: str('fbclid') !== null,
+    landingUrl: str('landing_url'),
+    referrer: str('referrer'),
+    capturedAt: str('captured_at'),
+  }
+  const any =
+    out.hasGclid ||
+    out.hasFbclid ||
+    [out.source, out.medium, out.campaign, out.content, out.term, out.landingUrl, out.referrer].some((v) => v !== null)
+  return any ? out : null
+}
+
+/**
+ * Las campañas ya usadas, para el `<datalist>` de «Campaña». Una pasada sobre
+ * `quote_requests` (tabla chica, miles de filas): no amerita índice. Tope de
+ * 50, las más recientes primero.
+ */
+export async function listQuoteCampaigns(): Promise<Array<string>> {
+  const rows = await sql<{ campaign: string }>(
+    `select campaign
+       from (select btrim(raw_submission->'attribution'->>'utm_campaign') as campaign,
+                    max(created_at) as last_at
+               from quote_requests
+              where jsonb_typeof(raw_submission->'attribution') = 'object'
+                and nullif(btrim(raw_submission->'attribution'->>'utm_campaign'), '') is not null
+              group by 1) c
+      order by last_at desc
+      limit 50`,
+  )
+  return rows.map((r) => r.campaign)
+}
+
+/** SQL copiado LITERAL en la integración de `046_….test.sql` (`PREPARE p046_campaign`). */
+const SET_CAMPAIGN_SQL = `SELECT ops.set_quote_request_campaign(
+  p_quote_request_id => $1,
+  p_actor_id         => $2,
+  p_campaign         => $3
+) AS r`
 
 const FUEL_LABELS: Record<string, string> = {
   gasoline: 'Nafta',
@@ -1414,6 +1487,7 @@ export async function findQuoteRequestDetail(
   const templateFacts = await readTemplateFacts(id, r.vehicle_id, operatorServiceSlugs, aiClassification)
   const has036 = await quote036Available()
   const origin = await readOrigin(id, has036)
+  const campaignWritable = await quoteCampaignAvailable()
   const suggestion = await readVehicleSuggestion(id)
 
   return {
@@ -1445,6 +1519,8 @@ export async function findQuoteRequestDetail(
     requestedPartners,
     templateFacts,
     origin,
+    attribution: readAttribution(r.raw_submission),
+    campaignWritable,
     timingWritable: has036 && timingAndParts.available,
     vehicleSuggestion: suggestion
       ? { ...suggestion, writable: has036 && textSource === 'column' }
@@ -1640,8 +1716,10 @@ export async function createQuoteRequest(
   void opts.signal
 
   const extras = await quoteExtrasAvailability()
+  const campaign = normalizeQuoteCampaign(input.campaign ?? '')
+  const campaignAvailable = campaign === '' ? true : await quoteCampaignAvailable()
 
-  // Alta + para cuándo/repuestos + origen, en UNA transacción: un pedido a
+  // Alta + para cuándo/repuestos + origen + campaña, en UNA transacción: un pedido a
   // mano no queda creado sin su origen porque falló el segundo SP.
   return withTransaction(async (client) => {
   // Los diez primeros parámetros son la integración de
@@ -1685,11 +1763,14 @@ export async function createQuoteRequest(
   if (extras.timing && (input.timing || input.partsSupply))
     await client.query(SET_TIMING_SQL, [id, actorId, input.timing ?? null, input.preferredDate ?? null, input.partsSupply ?? null])
   if (extras.origin) await client.query(SET_ORIGIN_SQL, [id, actorId, input.origin])
+  if (campaign !== '' && campaignAvailable) await client.query(SET_CAMPAIGN_SQL, [id, actorId, campaign])
   return {
     id,
     publicNumber: toInt(row.q.public_number),
-    // Sin la 036 (o sin la 0143) el pedido se crea igual; la UI avisa qué no se guardó.
-    extrasSaved: extras.origin && (extras.timing || (!input.timing && !input.partsSupply)),
+    // Sin la 036 (o sin la 0143, o sin la 046 con campaña) el pedido se crea
+    // igual; la UI avisa qué no se guardó.
+    extrasSaved:
+      extras.origin && (extras.timing || (!input.timing && !input.partsSupply)) && campaignAvailable,
   }
   })
 }
@@ -1813,6 +1894,13 @@ export async function updateQuoteRequest(
         ])
       if (input.origin !== undefined) await client.query(SET_ORIGIN_SQL, [input.quoteRequestId, actorId, input.origin])
     })
+  }
+
+  // Campaña (046): sólo si el formulario la mandó (cambió). Mismo criterio que
+  // los extras de arriba: reemplazo idempotente con su propio log.
+  if (input.campaign !== undefined) {
+    if (!(await quoteCampaignAvailable())) throw new Error(QUOTE_CAMPAIGN_UNAVAILABLE)
+    await sqlOne(SET_CAMPAIGN_SQL, [input.quoteRequestId, actorId, normalizeQuoteCampaign(input.campaign ?? '')])
   }
   return result
 }

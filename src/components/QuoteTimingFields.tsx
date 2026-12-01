@@ -1,14 +1,18 @@
+import { useEffect, useState } from 'react'
 import {
+  QUOTE_CAMPAIGN_MAX,
   QUOTE_REQUEST_ORIGINS,
   QUOTE_REQUEST_PARTS_SUPPLIES,
   QUOTE_REQUEST_TIMINGS,
   quoteOriginLabel,
   quotePartsSupplyLabel,
   quoteTimingLabel,
+  normalizeQuoteCampaign,
   type QuoteRequestOrigin,
   type QuoteRequestPartsSupply,
   type QuoteRequestTiming,
 } from '~/lib/quote-requests'
+import { listQuoteCampaignsFn } from '~/fn/quote-requests'
 import { Input } from '~/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '~/components/ui/select'
 
@@ -171,6 +175,87 @@ export function QuoteOriginField({
           ))}
         </SelectContent>
       </Select>
+    </section>
+  )
+}
+
+/** La campaña escrita supera el máximo, ya normalizada (046). */
+export const campaignTooLong = (v: string) => normalizeQuoteCampaign(v).length > QUOTE_CAMPAIGN_MAX
+
+/**
+ * «Campaña» (046): texto libre que se guarda en
+ * `raw_submission.attribution.utm_campaign`, la misma clave que la web. No es
+ * «Origen» (el canal por el que se enteró): es la pieza concreta.
+ *
+ * Las sugerencias son las campañas ya usadas, en un `<datalist>` nativo: se
+ * piden al montar (el panel lateral monta su contenido al abrirse) y si fallan
+ * el campo sigue andando como texto libre.
+ */
+export function QuoteCampaignField({
+  id,
+  value,
+  onChange,
+  disabled,
+}: {
+  id: string
+  value: string
+  onChange: (next: string) => void
+  disabled?: boolean
+}) {
+  const [suggestions, setSuggestions] = useState<Array<string>>([])
+  useEffect(() => {
+    let alive = true
+    listQuoteCampaignsFn()
+      .then((rows) => {
+        if (alive) setSuggestions(rows)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const normalized = normalizeQuoteCampaign(value)
+  const tooLong = normalized.length > QUOTE_CAMPAIGN_MAX
+  const listId = `${id}-suggestions`
+
+  return (
+    <section className="space-y-1.5">
+      <label htmlFor={id} className={labelClass}>
+        Campaña {optional}
+      </label>
+      <Input
+        id={id}
+        list={listId}
+        value={value}
+        disabled={disabled}
+        autoComplete="off"
+        maxLength={300}
+        placeholder="antes-de-la-ruta"
+        aria-invalid={tooLong}
+        aria-describedby={`${id}-hint`}
+        onChange={(e) => onChange(e.currentTarget.value)}
+        className="shadow-none"
+      />
+      <datalist id={listId}>
+        {suggestions.map((c) => (
+          <option key={c} value={c} />
+        ))}
+      </datalist>
+      <p id={`${id}-hint`} className="text-xs leading-relaxed text-muted-foreground">
+        {normalized !== '' && normalized !== value ? (
+          <>
+            Se guarda como <code className="font-mono">{normalized}</code>.
+          </>
+        ) : (
+          'La misma que usan los links de la web (utm_campaign). Elegí una ya usada para que se cuenten juntas.'
+        )}
+      </p>
+      {tooLong ? (
+        <p role="alert" className="text-xs text-destructive">
+          La campaña tiene hasta {QUOTE_CAMPAIGN_MAX} caracteres.
+        </p>
+      ) : null}
     </section>
   )
 }
