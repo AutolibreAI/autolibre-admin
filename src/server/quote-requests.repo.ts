@@ -35,6 +35,7 @@ import {
   type QuoteSortKey,
   type SetQuoteRequestRubrosInput,
   type UpdateQuoteRequestInput,
+  quoteUncontactedSql,
 } from '~/lib/quote-requests'
 import type { QuoteVehicleProfile } from '~/lib/quote-vehicle-profile'
 import type { QuoteRequestRubros } from '~/lib/quote-requests'
@@ -675,20 +676,11 @@ export async function quoteRequestsAvailability(
 // ── El SELECT compartido por listado y detalle ─────────────────────────────
 
 /**
- * "Sin contactar": abierto, sin `contacted_at`, más viejo que el umbral. Una
- * sola definición para la columna del listado y la tarjeta del resumen — si
- * divergen, la tarjeta dice 3 y el chip filtra 2.
- *
- * El umbral entra por parámetro (`make_interval`), no interpolado: mismo
- * criterio que los umbrales de `ops.repo.ts`.
+ * "Sin contactar" — la definición vive en `~/lib/quote-requests`
+ * (`quoteUncontactedSql`), al lado de `quoteNeedsManualContact`: deja afuera
+ * la app y, desde el 2026-12-03, los pedidos que armó el bot de WhatsApp.
  */
-const uncontactedPredicate = (alias: string, param: string) =>
-  // Desde el 2026-11-20 sólo WhatsApp y web: un pedido de la app no se marca
-  // contactado (`quoteNeedsManualContact`, en `~/lib/quote-requests`). Se
-  // tocan juntos.
-  `(${alias}status <> 'closed' and ${alias}contacted_at is null
-    and ${alias}channel <> 'app'
-    and ${alias}created_at < now() - make_interval(hours => ${param}::int))`
+const uncontactedPredicate = quoteUncontactedSql
 
 /**
  * "Es un pedido REAL" — no está cerrado como `duplicate`. El operador usa ese

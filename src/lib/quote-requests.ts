@@ -582,6 +582,40 @@ export function quoteNeedsManualContact(channel: string): boolean {
   return channel !== 'app'
 }
 
+/**
+ * `raw_submission->>'source'` de los pedidos que arma el bot de la línea de
+ * clientes de WhatsApp (`customer-concierge` del backend): `channel` es
+ * `whatsapp` igual que uno que cargó una persona, y sólo esto los distingue.
+ */
+export const QUOTE_CONCIERGE_SOURCE = 'customer-concierge'
+
+/**
+ * "Sin contactar": abierto, sin `contacted_at`, más viejo que el umbral, y
+ * que alguien tenga que escribirle a la persona. Una sola definición para la
+ * columna del listado, el filtro y la tarjeta del resumen — si divergen, la
+ * tarjeta dice 3 y el chip filtra 2.
+ *
+ * Quedan afuera:
+ * - los de la APP (`quoteNeedsManualContact`; se tocan juntos);
+ * - los que armó el BOT (2026-12-03): el bot ya le mandó a la persona el acuse
+ *   con el `AL-n`, así que nadie la dejó sin respuesta. Siguen en Recibido y
+ *   se marcan contactados a mano como cualquier WhatsApp (el SP de respondido
+ *   exige `contacted`): lo único que se les saca es la alarma.
+ *   `is distinct from`, no `<>`: un `raw_submission` NULL sigue contando.
+ *
+ * SQL en `lib` a propósito: es texto fijo (ninguna parte viene del usuario),
+ * y vive al lado de `quoteNeedsManualContact` para que se testee y se toque
+ * con ella. Lo usa `~/server/quote-requests.repo`. El umbral entra por
+ * parámetro (`make_interval`), no interpolado: mismo criterio que los
+ * umbrales de `ops.repo.ts`. `alias` con el punto incluido (`'qr.'`) o vacío.
+ */
+export function quoteUncontactedSql(alias: string, param: string): string {
+  return `(${alias}status <> 'closed' and ${alias}contacted_at is null
+    and ${alias}channel <> 'app'
+    and ${alias}raw_submission->>'source' is distinct from '${QUOTE_CONCIERGE_SOURCE}'
+    and ${alias}created_at < now() - make_interval(hours => ${param}::int))`
+}
+
 /** Las propuestas que se le prometen a la persona. */
 export const QUOTE_PROMISED_PROPOSALS = 3
 
