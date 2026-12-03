@@ -19,6 +19,11 @@
  *   - `/fail`    → 201 con outcome `failed`
  *   - `/unknown` → 201 con outcome `unknown`
  * Y cada ~60 s entra un mensaje nuevo en la primera conversación.
+ *
+ * Las dos líneas: la mayoría son de `partners`; tres son de `customers` (la
+ * del bot), una de ellas de un número que también es de un taller, y otra
+ * esperando a una persona. Contestar en `customers` la pasa a `human`, como
+ * el backend.
  */
 import {
   whatsappInboxErrorMessage,
@@ -40,6 +45,12 @@ interface Actor {
 
 interface ConvRecord {
   id: string
+  line: 'partners' | 'customers'
+  /** Sólo en `customers`: `null` = el bot nunca la atendió. */
+  handling: 'bot' | 'human' | null
+  handoffRequestedAt: string | null
+  /** La última respuesta de una persona del equipo (el backend la guarda; no viaja). */
+  lastHumanOutboundAt: string | null
   phone: string
   partners: Array<{ id: string; name: string }>
   lastReadMessageId: string | null
@@ -71,9 +82,15 @@ function seed(): Store {
   const store: Store = { version: 0, conversations: new Map(), messages: new Map(), nextInboundAt: now + 40_000 }
   const bump = () => ++store.version
 
-  const conv = (c: Pick<ConvRecord, 'phone' | 'partners' | 'optedOutAt'>): ConvRecord => {
+  const conv = (
+    c: Pick<ConvRecord, 'phone' | 'partners' | 'optedOutAt'> & Partial<Pick<ConvRecord, 'line' | 'handling' | 'handoffRequestedAt'>>,
+  ): ConvRecord => {
     const r: ConvRecord = {
       id: crypto.randomUUID(),
+      line: 'partners',
+      handling: null,
+      handoffRequestedAt: null,
+      lastHumanOutboundAt: null,
       ...c,
       lastReadMessageId: null,
       lastReadAt: null,
@@ -132,8 +149,9 @@ function seed(): Store {
   msg(a, 90 * MIN, { direction: 'inbound', kind: 'unsupported_media' })
   msg(a, 85 * MIN, { direction: 'inbound', kind: 'text', text: 'Les mandé una foto del presupuesto, ¿les llegó?' })
 
-  // 2 · Número sin partner, ventana cerrada, leída. Un cuerpo purgado.
-  const b = conv({ phone: '+5491100000002', partners: [], optedOutAt: null })
+  // 2 · Cliente (línea del bot), ventana cerrada, leída, ya la atiende una persona. Un cuerpo purgado.
+  const b = conv({ phone: '+5491100000002', partners: [], optedOutAt: null, line: 'customers', handling: 'human' })
+  b.lastHumanOutboundAt = iso(now - 2 * DAY + 10 * MIN)
   msg(b, 5 * DAY, { direction: 'inbound', kind: 'unavailable' })
   msg(b, 2 * DAY, { direction: 'inbound', kind: 'text', text: 'Hola, ¿esto es AutoLibre? Quería consultar por un service.' })
   markRead(
@@ -208,6 +226,35 @@ function seed(): Store {
     }),
   )
 
+  // 6 · Cliente que espera a una persona: el bot derivó hace 25 min y nadie contestó.
+  const f = conv({
+    phone: '+5491100000006',
+    partners: [],
+    optedOutAt: null,
+    line: 'customers',
+    handling: 'human',
+    handoffRequestedAt: iso(now - 25 * MIN),
+  })
+  msg(f, 30 * MIN, { direction: 'inbound', kind: 'text', text: 'Hola, el auto hace un ruido raro al frenar.' })
+  msg(f, 29 * MIN, { direction: 'outbound', kind: 'text', text: '¡Hola! Contame qué auto es y en qué zona estás.' })
+  msg(f, 26 * MIN, { direction: 'inbound', kind: 'text', text: 'Prefiero hablar con una persona.' })
+  msg(f, 25 * MIN, {
+    direction: 'outbound',
+    kind: 'text',
+    text: 'Le paso tu consulta a una persona del equipo, que te va a responder por este mismo chat.',
+  })
+
+  // 7 · Un taller que le escribe a la línea de clientes: va a Usuarios igual. Lo atiende el bot.
+  const h = conv({
+    phone: '+5491100000001',
+    partners: [{ id: pid(), name: 'Taller de ejemplo Norte' }],
+    optedOutAt: null,
+    line: 'customers',
+    handling: 'bot',
+  })
+  msg(h, 50 * MIN, { direction: 'inbound', kind: 'text', text: 'Necesito presupuesto para el auto de mi señora.' })
+  markRead(h, msg(h, 49 * MIN, { direction: 'outbound', kind: 'text', text: '¡Hola! ¿Qué auto es y en qué zona están?' }))
+
   return store
 }
 
@@ -261,6 +308,7 @@ function derive(s: Store, c: ConvRecord, now: number): WhatsAppConversation {
   const lastStatusAt = msgs.reduce((acc, m) => (m.statusUpdatedAt && m.statusUpdatedAt > acc ? m.statusUpdatedAt : acc), c.touchedAt)
   return {
     id: c.id,
+    line: c.line,
     phone: c.phone,
     partners: c.partners,
     optedOutAt: c.optedOutAt,
@@ -275,7 +323,19 @@ function derive(s: Store, c: ConvRecord, now: number): WhatsAppConversation {
     lastReadBy: c.lastReadBy,
     lastMessage: last ? { id: last.id, direction: last.direction, createdAt: last.createdAt, preview: previewOf(last) } : null,
     updatedAt: [last?.createdAt ?? '', lastStatusAt].sort().at(-1)!,
+    handling: c.line === 'customers' ? c.handling : null,
+    handoffRequestedAt: c.line === 'customers' ? c.handoffRequestedAt : null,
   }
+}
+
+/** Igual que el backend: derivada por el bot y sin respuesta humana posterior. */
+function waitingForHuman(c: ConvRecord): boolean {
+  return (
+    c.line === 'customers' &&
+    c.handling === 'human' &&
+    c.handoffRequestedAt !== null &&
+    !(c.lastHumanOutboundAt !== null && c.lastHumanOutboundAt > c.handoffRequestedAt)
+  )
 }
 
 function convVersion(s: Store, c: ConvRecord): number {
@@ -359,19 +419,29 @@ function sortedConversations(s: Store, now: number) {
 // ── Los "endpoints" ─────────────────────────────────────────────────────────
 
 /** 1 */
-export async function mockListConversations(input: { cursor?: string; limit?: number }): Promise<ConversationPage> {
+export async function mockListConversations(input: {
+  cursor?: string
+  limit?: number
+  line?: 'partners' | 'customers'
+  waitingForHuman?: boolean
+}): Promise<ConversationPage> {
   await delay()
   const s = store()
   tick(s)
   const now = Date.now()
-  const all = sortedConversations(s, now)
+  // Sin `line`, `waitingForHuman` fija `customers` (la espera sólo existe ahí).
+  const line = input.line ?? (input.waitingForHuman ? 'customers' : undefined)
+  const all = sortedConversations(s, now).filter((c) => {
+    const r = s.conversations.get(c.id)!
+    return (!line || r.line === line) && (!input.waitingForHuman || waitingForHuman(r))
+  })
   const offset = input.cursor ? parseCursor(input.cursor) : 0
   const limit = input.limit ?? 50
   return {
     items: all.slice(offset, offset + limit),
     nextCursor: offset + limit < all.length ? String(offset + limit) : null,
     changesAfter: String(s.version),
-    unreadConversations: all.filter((c) => c.unread).length,
+    unreadConversations: sortedConversations(s, now).filter((c) => c.unread).length,
     serverNow: iso(now),
   }
 }
@@ -519,5 +589,11 @@ export async function mockSendMessage(
     version: ++s.version,
   }
   s.messages.set(r.id, r)
+  if (c.line === 'customers') {
+    // Toma humana: la respuesta de una persona calla al bot (y deja de esperar).
+    c.handling = 'human'
+    c.lastHumanOutboundAt = iso(now)
+    c.version = ++s.version
+  }
   return { ...strip(r), outcome, failureReason: r.error?.message ?? null, serverNow: iso(now), replayed: false }
 }

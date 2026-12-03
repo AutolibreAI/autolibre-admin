@@ -92,8 +92,17 @@ export const whatsappConversationSchema = z.object({
    */
   line: z.string().optional(),
   /**
-   * Pase a humano del bot de usuarios (fase siguiente, mismo pedido). Opcional
-   * y sin UI todavía: la estructura queda lista para marcar esas conversaciones.
+   * Quién atiende una conversación de la línea de clientes: `bot` | `human`.
+   * `null` en la línea de talleres y en una de clientes que el bot nunca
+   * atendió. String y no enum: un valor nuevo se muestra crudo. Opcional
+   * contra un backend sin el bot.
+   */
+  handling: z.string().nullable().optional(),
+  /**
+   * Cuándo el bot pidió una persona. `null` si nunca, después de devolvérsela
+   * al bot, o si un admin la tomó sin que el bot la pidiera. ⚠ NO se limpia
+   * cuando un admin contesta: «esperando a una persona» no se deduce de acá,
+   * lo dice el backend (`waitingForHuman=true`, ver `WhatsAppInboxProvider`).
    */
   handoffRequestedAt: z.string().nullable().optional(),
 })
@@ -162,9 +171,15 @@ export type SendResult = z.infer<typeof sendResultSchema> & { replayed: boolean 
 
 // ── Entradas de los server functions ────────────────────────────────────────
 
+/** Los valores de `line` que acepta el backend como filtro (`?line=`). */
+export const BACKEND_WHATSAPP_LINES = ['partners', 'customers'] as const
+
 export const listConversationsInputSchema = z.object({
   cursor: z.string().max(512).optional(),
   limit: z.number().int().min(1).max(100).optional(),
+  line: z.enum(BACKEND_WHATSAPP_LINES).optional(),
+  /** Sólo las que el bot derivó y nadie del equipo contestó después. Sin `line` el backend fija `customers`. */
+  waitingForHuman: z.boolean().optional(),
 })
 export const conversationChangesInputSchema = z.object({ after: z.string().min(1).max(512) })
 export const partnerConversationsInputSchema = z.object({ partnerId: z.uuid() })
@@ -268,6 +283,16 @@ export function readableWhatsAppInboxError(raw: string): string {
   return detail.message || `Error ${detail.status}`
 }
 
+/**
+ * ¿El backend no conoce `waitingForHuman` / `line`? Uno desplegado antes del
+ * bot de clientes rechaza el parámetro con 400 (`forbidNonWhitelisted`): ahí
+ * el filtro «Esperando a una persona» no se ofrece. Cualquier otro error es
+ * pasajero y se reintenta en el próximo cambio.
+ */
+export function waitingFilterUnsupported(raw: string): boolean {
+  return parseWhatsAppInboxError(raw)?.status === 400
+}
+
 // ── Presentación ────────────────────────────────────────────────────────────
 
 /** Título de una fila: los partners, o el número si no es de ninguno. */
@@ -308,6 +333,35 @@ export const MESSAGE_STATUS_LABELS: Record<string, string> = {
   failed: 'Falló',
   undelivered: 'No entregado',
   unknown: 'No sabemos si salió',
+}
+
+/** Quién atiende una conversación de clientes. Un valor desconocido se muestra crudo. */
+export const HANDLING_LABELS: Record<string, string> = {
+  bot: 'Bot',
+  human: 'Persona',
+}
+
+export function handlingLabel(handling: string): string {
+  return HANDLING_LABELS[handling] ?? handling
+}
+
+const BA = 'America/Argentina/Buenos_Aires'
+const listTimeFmt = new Intl.DateTimeFormat('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: BA })
+const listDayFmt = new Intl.DateTimeFormat('es-AR', { day: '2-digit', month: 'short', timeZone: BA })
+const dayKeyFmt = new Intl.DateTimeFormat('en-CA', { timeZone: BA })
+
+const isSameDayBA = (iso: string, nowMs: number) => dayKeyFmt.format(new Date(iso)) === dayKeyFmt.format(new Date(nowMs))
+
+/** Hoy → "14:32"; otro día → "03 nov". En hora de Buenos Aires. */
+export function formatListTime(iso: string, nowMs: number): string {
+  const d = new Date(iso)
+  return isSameDayBA(iso, nowMs) ? listTimeFmt.format(d) : listDayFmt.format(d)
+}
+
+/** "esperando respuesta desde las 14:32" / "… desde el 03 nov". */
+export function waitingSinceLabel(handoffRequestedAt: string, nowMs: number): string {
+  const when = formatListTime(handoffRequestedAt, nowMs)
+  return `esperando respuesta desde ${isSameDayBA(handoffRequestedAt, nowMs) ? 'las' : 'el'} ${when}`
 }
 
 export const REPLY_STATE_LABELS: Record<string, string> = {
@@ -365,6 +419,9 @@ export const WHATSAPP_LINE_LABELS: Record<WhatsAppLine, string> = {
 
 /** Search param de `/whatsapp` (calificado: nunca `line` pelado). */
 export const whatsappLineParam = z.enum(WHATSAPP_LINES).optional().catch(undefined)
+
+/** Search param del filtro «Esperando a una persona» (calificado, como el de la línea). */
+export const whatsappWaitingParam = z.boolean().optional().catch(undefined)
 
 /**
  * Lo que el backend manda en `line`, mapeado a nuestras pestañas. Los valores

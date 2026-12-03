@@ -1344,19 +1344,28 @@ function parseOrThrow<T>(schema: { safeParse: (x: unknown) => { success: true; d
   return parsed.data
 }
 
-const qs = (params: Record<string, string | number | undefined>) => {
+const qs = (params: Record<string, string | number | boolean | undefined>) => {
   const u = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) if (v !== undefined) u.set(k, String(v))
   const s = u.toString()
   return s ? `?${s}` : ''
 }
 
+/**
+ * `line` y `waitingForHuman` son opcionales y viajan SÓLO si vienen: un
+ * backend sin el bot de clientes rechaza un parámetro que no conoce con 400.
+ */
 export async function listWhatsAppConversations(
-  input: { cursor?: string; limit?: number },
+  input: { cursor?: string; limit?: number; line?: 'partners' | 'customers'; waitingForHuman?: boolean },
   opts: { signal?: AbortSignal } = {},
 ): Promise<ConversationPage> {
   const { body } = await whatsappFetch(
-    `/admin/whatsapp/conversations${qs({ cursor: input.cursor, limit: input.limit })}`,
+    `/admin/whatsapp/conversations${qs({
+      cursor: input.cursor,
+      limit: input.limit,
+      line: input.line,
+      waitingForHuman: input.waitingForHuman,
+    })}`,
     { method: 'GET', signal: opts.signal },
     'La lista de conversaciones',
   )

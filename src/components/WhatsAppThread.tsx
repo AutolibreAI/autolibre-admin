@@ -19,7 +19,7 @@ import {
   type WhatsAppConversation,
   type WhatsAppMessage,
 } from '~/lib/whatsapp-inbox'
-import { useInbox, useServerClock } from '~/components/WhatsAppInbox'
+import { HandlingBadge, useInbox, useServerClock } from '~/components/WhatsAppInbox'
 import { Button } from '~/components/ui/button'
 import { Textarea } from '~/components/ui/textarea'
 
@@ -260,7 +260,13 @@ export function WhatsAppThread({ initial, onBack }: { initial: ThreadPage; onBac
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <ThreadHeader onBack={onBack} conversation={conversation} replyState={replyState} nowMs={nowMs} />
+      <ThreadHeader
+        onBack={onBack}
+        conversation={conversation}
+        replyState={replyState}
+        nowMs={nowMs}
+        waiting={inbox.waiting.ids.has(conversationId)}
+      />
 
       <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto bg-canvas px-4 py-3">
         {olderCursor ? (
@@ -309,11 +315,13 @@ function ThreadHeader({
   conversation,
   replyState,
   nowMs,
+  waiting,
   onBack,
 }: {
   conversation: WhatsAppConversation
   replyState: string
   nowMs: number
+  waiting: boolean
   onBack?: () => void
 }) {
   return (
@@ -338,6 +346,11 @@ function ThreadHeader({
               </Link>
             ))}
           </div>
+          {conversation.handling ? (
+            <div className="mt-1">
+              <HandlingBadge conversation={conversation} waiting={waiting} nowMs={nowMs} />
+            </div>
+          ) : null}
         </div>
       </div>
       <div className="text-right text-xs">

@@ -6,11 +6,15 @@ import {
   compareConversations,
   conversationTitle,
   effectiveReplyState,
+  formatListTime,
   formatPhone,
+  handlingLabel,
   lastMessagePreview,
   parseWhatsAppInboxError,
   readableWhatsAppInboxError,
   REPLY_STATE_LABELS,
+  waitingFilterUnsupported,
+  waitingSinceLabel,
   type ConversationPage,
   type WhatsAppConversation,
 } from '~/lib/whatsapp-inbox'
@@ -30,6 +34,17 @@ import { noteWhatsAppConversations, reportWhatsAppUnread } from '~/components/Wh
  * en vez de dos (cada una es una función de Vercel).
  *
  * No es `router.invalidate()`: eso rehace el loader y tira el merge por id.
+ *
+ * ── «Esperando a una persona» ───────────────────────────────────────────────
+ *
+ * No se deduce de la conversación: `handoffRequestedAt` NO se limpia cuando un
+ * admin contesta, y la lista no dice quién mandó el último saliente. Lo decide
+ * el backend (`?line=customers&waitingForHuman=true`) y el provider guarda ESE
+ * conjunto de ids. Se pide al montar y cada vez que el feed de cambios trae una
+ * conversación de clientes (una derivación o una respuesta la mueven), no en
+ * cada tick: cada pedido es una función de Vercel y el rate limit es global.
+ * Contra un backend sin el filtro (400) queda `supported: false` y la UI no
+ * ofrece el filtro ni dice «esperando».
  */
 
 /**
@@ -114,9 +129,18 @@ export function useServerClock(offsetMs: number) {
 
 // ── Estado compartido ───────────────────────────────────────────────────────
 
+/** `supported: null` = todavía no se sabe (el primer pedido está en vuelo). */
+export interface WaitingForHuman {
+  supported: boolean | null
+  ids: ReadonlySet<string>
+}
+
 interface InboxContextValue {
   get: (id: string) => WhatsAppConversation | undefined
   upsert: (c: WhatsAppConversation) => void
+  waiting: WaitingForHuman
+  /** Sacarla del conjunto ya, sin esperar al próximo pedido (la devolvieron al bot). */
+  dropWaiting: (id: string) => void
   /** Sube cada vez que el feed de cambios trae esa conversación. */
   changeSignal: Record<string, number>
   setServerNow: (iso: string) => void
@@ -146,6 +170,7 @@ export function WhatsAppInboxProvider({
     loadMore: () => Promise<void>
     loadingMore: boolean
     nowMs: number
+    waiting: WaitingForHuman
   }) => ReactNode
 }) {
   const [byId, setById] = useState(() => new Map(initial.items.map((c) => [c.id, c])))
@@ -155,6 +180,8 @@ export function WhatsAppInboxProvider({
   const [error, setError] = useState<string | null>(null)
   const [changeSignal, setChangeSignal] = useState<Record<string, number>>({})
   const [clockOffsetMs, setClockOffset] = useState(0)
+  const [waiting, setWaiting] = useState<WaitingForHuman>({ supported: null, ids: new Set() })
+  const waitingSupportedRef = useRef<boolean | null>(null)
   const cursorRef = useRef(initial.changesAfter)
   const byIdRef = useRef(byId)
   byIdRef.current = byId
@@ -189,6 +216,45 @@ export function WhatsAppInboxProvider({
 
   const upsert = useCallback((c: WhatsAppConversation) => upsertMany([c]), [upsertMany])
 
+  /** Nunca tira: si falla, el conjunto anterior sigue hasta el próximo cambio. */
+  const refreshWaiting = useCallback(
+    async (signal?: AbortSignal) => {
+      if (waitingSupportedRef.current === false) return
+      try {
+        // El backend topea la espera en 200; 100 es el máximo de una página y sobra.
+        const page = await listWhatsAppConversationsFn({
+          data: { line: 'customers', waitingForHuman: true, limit: 100 },
+          signal,
+        })
+        upsertMany(page.items)
+        waitingSupportedRef.current = true
+        setWaiting({ supported: true, ids: new Set(page.items.map((c) => c.id)) })
+      } catch (cause) {
+        if (signal?.aborted) return
+        if (waitingFilterUnsupported(cause instanceof Error ? cause.message : String(cause))) {
+          waitingSupportedRef.current = false
+          setWaiting({ supported: false, ids: new Set() })
+        }
+      }
+    },
+    [upsertMany],
+  )
+
+  useEffect(() => {
+    const controller = new AbortController()
+    void refreshWaiting(controller.signal)
+    return () => controller.abort()
+  }, [refreshWaiting])
+
+  const dropWaiting = useCallback((id: string) => {
+    setWaiting((prev) => {
+      if (!prev.ids.has(id)) return prev
+      const ids = new Set(prev.ids)
+      ids.delete(id)
+      return { ...prev, ids }
+    })
+  }, [])
+
   const reloadFirstPage = useCallback(
     async (signal?: AbortSignal) => {
       const page = await listWhatsAppConversationsFn({ data: {}, signal })
@@ -205,9 +271,11 @@ export function WhatsAppInboxProvider({
     async (signal: AbortSignal) => {
       try {
         let more = true
+        let customersChanged = false
         while (more) {
           const res = await whatsappConversationChangesFn({ data: { after: cursorRef.current }, signal })
           upsertMany(res.items)
+          if (res.items.some((c) => c.line === 'customers')) customersChanged = true
           setUnread(res.unreadConversations)
           noteWhatsAppConversations(res.items, { openConversationId: openIdRef.current })
           setServerNow(res.serverNow)
@@ -221,6 +289,7 @@ export function WhatsAppInboxProvider({
           cursorRef.current = res.nextAfter
           more = res.hasMore
         }
+        if (customersChanged) await refreshWaiting(signal)
         setError(null)
       } catch (cause) {
         if (signal.aborted) return
@@ -233,7 +302,7 @@ export function WhatsAppInboxProvider({
         throw cause
       }
     },
-    [upsertMany, setServerNow, reloadFirstPage],
+    [upsertMany, setServerNow, reloadFirstPage, refreshWaiting],
   )
 
   usePolling(pollChanges, openConversationId ? POLL_THREAD_OPEN_MS : POLL_IDLE_MS)
@@ -256,38 +325,61 @@ export function WhatsAppInboxProvider({
   const conversations = useMemo(() => [...byId.values()].sort(compareConversations), [byId])
 
   const ctx = useMemo<InboxContextValue>(
-    () => ({ get: (id) => byIdRef.current.get(id), upsert, changeSignal, setServerNow, clockOffsetMs }),
+    () => ({
+      get: (id) => byIdRef.current.get(id),
+      upsert,
+      waiting,
+      dropWaiting,
+      changeSignal,
+      setServerNow,
+      clockOffsetMs,
+    }),
     // `byId` en las deps: `get` lee el ref, pero los consumidores tienen que re-renderizar.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [byId, upsert, changeSignal, setServerNow, clockOffsetMs],
+    [byId, upsert, waiting, dropWaiting, changeSignal, setServerNow, clockOffsetMs],
   )
 
   return (
     <InboxContext.Provider value={ctx}>
-      {children({ conversations, unreadConversations, error, nextCursor, loadMore, loadingMore, nowMs })}
+      {children({ conversations, unreadConversations, error, nextCursor, loadMore, loadingMore, nowMs, waiting })}
     </InboxContext.Provider>
   )
 }
 
 // ── La lista ────────────────────────────────────────────────────────────────
 
-const timeFmt = new Intl.DateTimeFormat('es-AR', {
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-  timeZone: 'America/Argentina/Buenos_Aires',
-})
-const dayFmt = new Intl.DateTimeFormat('es-AR', {
-  day: '2-digit',
-  month: 'short',
-  timeZone: 'America/Argentina/Buenos_Aires',
-})
-const dayKeyFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' })
-
-/** Hoy → "14:32"; otro día → "03 nov". En hora de Buenos Aires. */
-export function formatListTime(iso: string, nowMs: number): string {
-  const d = new Date(iso)
-  return dayKeyFmt.format(d) === dayKeyFmt.format(new Date(nowMs)) ? timeFmt.format(d) : dayFmt.format(d)
+/**
+ * «Bot» / «Persona» de una conversación de clientes y, si el backend dice que
+ * espera a una persona, desde cuándo. Nada en la línea de talleres (`handling`
+ * llega `null`). Lo usan la lista y la cabecera del hilo.
+ */
+export function HandlingBadge({
+  conversation: c,
+  waiting,
+  nowMs,
+}: {
+  conversation: Pick<WhatsAppConversation, 'handling' | 'handoffRequestedAt'>
+  waiting: boolean
+  nowMs: number
+}) {
+  if (!c.handling) return null
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-1.5 text-xs">
+      <span
+        className={cn(
+          'rounded-full border px-1.5 py-px text-[11px] font-medium leading-4',
+          c.handling === 'bot'
+            ? 'border-border bg-surface-2 text-muted-foreground'
+            : 'border-brand-muted bg-brand-soft text-foreground',
+        )}
+      >
+        {handlingLabel(c.handling)}
+      </span>
+      {waiting && c.handoffRequestedAt ? (
+        <span className="font-medium text-status-yellow">{waitingSinceLabel(c.handoffRequestedAt, nowMs)}</span>
+      ) : null}
+    </span>
+  )
 }
 
 const REPLY_DOT: Record<string, string> = {
@@ -320,6 +412,7 @@ export function ConversationList({
   onSelect?: (conversationId: string) => void
   emptyText?: string
 }) {
+  const { waiting } = useInbox()
   if (conversations.length === 0) {
     return <p className="p-4 text-sm text-muted-foreground">{emptyText}</p>
   }
@@ -356,6 +449,11 @@ export function ConversationList({
                   </div>
                   {c.partners.length > 0 ? (
                     <div className="truncate text-xs text-muted-foreground tabular-nums">{formatPhone(c.phone)}</div>
+                  ) : null}
+                  {c.handling ? (
+                    <div className="mt-0.5">
+                      <HandlingBadge conversation={c} waiting={waiting.ids.has(c.id)} nowMs={nowMs} />
+                    </div>
                   ) : null}
                   <div className="mt-0.5 flex items-center justify-between gap-2">
                     <span

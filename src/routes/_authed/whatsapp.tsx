@@ -13,6 +13,7 @@ import {
   readableWhatsAppInboxError,
   unreadByLine,
   whatsappLineParam,
+  whatsappWaitingParam,
 } from '~/lib/whatsapp-inbox'
 import { MockBanner } from '~/components/MockBanner'
 import { PageHeader, SsrTag } from '~/components/PageHeader'
@@ -38,7 +39,8 @@ import { Button } from '~/components/ui/button'
 export const Route = createFileRoute('/_authed/whatsapp')({
   ssr: 'data-only',
   // La pestaña (Proveedores / Usuarios). Sin ella, la que tiene no leídas.
-  validateSearch: z.object({ whatsappLine: whatsappLineParam }),
+  // `whatsappWaiting`: el filtro «Esperando a una persona», sólo en Usuarios.
+  validateSearch: z.object({ whatsappLine: whatsappLineParam, whatsappWaiting: whatsappWaitingParam }),
   loader: async ({ abortController }) => {
     const [page, source] = await Promise.all([
       listWhatsAppConversationsFn({ data: {}, signal: abortController.signal }),
@@ -114,10 +116,14 @@ function WhatsAppLayout() {
 
   return (
     <WhatsAppInboxProvider initial={page} openConversationId={conversationId}>
-      {({ conversations, unreadConversations, error, nextCursor, loadMore, loadingMore, nowMs }) => {
+      {({ conversations, unreadConversations, error, nextCursor, loadMore, loadingMore, nowMs, waiting }) => {
         const counts = unreadByLine(conversations)
-        const line = search.whatsappLine ?? defaultLine(counts)
-        const visible = conversations.filter((c) => conversationLine(c) === line).sort(compareUnreadFirst)
+        const line = search.whatsappLine ?? (search.whatsappWaiting ? 'usuarios' : defaultLine(counts))
+        // El filtro sólo existe en Usuarios (la línea del bot) y si el backend lo tiene.
+        const onlyWaiting = line === 'usuarios' && waiting.supported === true && search.whatsappWaiting === true
+        const visible = conversations
+          .filter((c) => conversationLine(c) === line && (!onlyWaiting || waiting.ids.has(c.id)))
+          .sort(compareUnreadFirst)
         return (
         <InboxFrame source={source} error={error}>
           {(frame) => (
@@ -172,6 +178,27 @@ function WhatsAppLayout() {
                 ) : null}
               </button>
             ))}
+            {line === 'usuarios' && waiting.supported ? (
+              <button
+                type="button"
+                aria-pressed={onlyWaiting}
+                onClick={() =>
+                  navigate({
+                    to: '.',
+                    search: (prev) => ({ ...prev, whatsappLine: 'usuarios', whatsappWaiting: onlyWaiting ? undefined : true }),
+                  })
+                }
+                className={cn(
+                  'mb-1 ml-2 flex items-center gap-1.5 self-center rounded-full border px-2.5 py-0.5 text-xs font-medium',
+                  onlyWaiting
+                    ? 'border-status-yellow/40 bg-status-yellow-bg text-status-yellow'
+                    : 'border-border text-muted-foreground hover:text-foreground',
+                )}
+              >
+                Esperando a una persona
+                <span className="tabular-nums">{waiting.ids.size}</span>
+              </button>
+            ) : null}
             {conversations.some((c) => !c.line) ? (
               // Sólo contra un backend sin `line`: ahí la pestaña se deduce por el número.
               <span className="ml-auto self-center text-xs text-muted-foreground">
@@ -194,7 +221,9 @@ function WhatsAppLayout() {
               <ConversationList
                 conversations={visible}
                 emptyText={
-                  line === 'usuarios'
+                  onlyWaiting
+                    ? 'Nadie está esperando a una persona.'
+                    : line === 'usuarios'
                     ? 'Todavía no hay conversaciones de usuarios en esta línea.'
                     : 'Todavía no hay conversaciones de proveedores.'
                 }
