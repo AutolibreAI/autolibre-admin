@@ -234,6 +234,13 @@ export const formatPlainDay = (day: string): string => {
 
 export const quoteStatusLabel = (v: string) => labelOf(QUOTE_REQUEST_STATUS_LABELS, v)
 export const quoteChannelLabel = (v: string) => labelOf(QUOTE_REQUEST_CHANNEL_LABELS, v)
+/**
+ * El canal como lo ve el operador: «WhatsApp (bot)» si lo armó el bot de la
+ * línea de clientes (`builtByBot`), para que se sepa que nadie del equipo
+ * habló todavía con la persona; si no, el canal tal cual.
+ */
+export const quoteChannelSourceLabel = (row: { channel: string; builtByBot: boolean }) =>
+  row.builtByBot ? `${quoteChannelLabel(row.channel)} (bot)` : quoteChannelLabel(row.channel)
 export const quoteOutcomeLabel = (v: string) => labelOf(QUOTE_REQUEST_OUTCOME_LABELS, v)
 export const quoteUserOutcomeLabel = (v: string) => labelOf(QUOTE_REQUEST_USER_OUTCOME_LABELS, v)
 export const quoteCloseReasonLabel = (v: string) => labelOf(QUOTE_REQUEST_CLOSE_REASON_LABELS, v)
@@ -1004,6 +1011,12 @@ export interface QuoteRequestListItem {
    * tiene ninguna para esto. → `.claude/rules/leads.md`.
    */
   enteredManually: boolean
+  /**
+   * `true` si lo armó el bot de WhatsApp de clientes
+   * (`raw_submission->>'source' = QUOTE_CONCIERGE_SOURCE`). No cuenta como
+   * «sin contactar»: el bot ya le mandó el acuse con el `AL-n`.
+   */
+  builtByBot: boolean
 }
 
 /**

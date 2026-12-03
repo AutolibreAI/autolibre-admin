@@ -9,6 +9,7 @@ import {
   quotePartsSupplyLabel,
   quoteTimingLabel,
   quoteChannelLabel,
+  quoteChannelSourceLabel,
   quoteOriginLabel,
   quoteCloseReasonLabel,
   quoteMapLocation,
@@ -305,7 +306,7 @@ function QuoteRequestScreen() {
 
       <PageHeader
         title={`${quotePublicCode(d.publicNumber)} · Pedido de presupuesto`}
-        subtitle={`Por ${quoteChannelLabel(d.channel)}${d.enteredManually ? ` · cargado a mano${d.origin.available && d.origin.origin ? ` (origen: ${quoteOriginLabel(d.origin.origin)})` : ''}` : ''} · recibido ${formatDateTime(d.createdAt)} UTC · actualizado ${formatDateTime(d.updatedAt)} UTC`}
+        subtitle={`Por ${quoteChannelSourceLabel(d)}${d.enteredManually ? ` · cargado a mano${d.origin.available && d.origin.origin ? ` (origen: ${quoteOriginLabel(d.origin.origin)})` : ''}` : ''} · recibido ${formatDateTime(d.createdAt)} UTC · actualizado ${formatDateTime(d.updatedAt)} UTC`}
         actions={
           <div className="flex items-center gap-2">
             {d.editAvailable ? (

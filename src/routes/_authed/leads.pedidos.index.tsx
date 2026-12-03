@@ -10,6 +10,7 @@ import {
   formatMinutes,
   quoteCancellationReasonLabel,
   quoteChannelLabel,
+  quoteChannelSourceLabel,
   quoteCloseReasonLabel,
   quoteOutcomeLabel,
   quotePublicCode,
@@ -482,7 +483,7 @@ function QuoteRow({ row }: { row: QuoteRequestListItem }) {
         ) : null}
       </TableCell>
 
-      <TableCell className="whitespace-nowrap">{quoteChannelLabel(row.channel)}</TableCell>
+      <TableCell className="whitespace-nowrap">{quoteChannelSourceLabel(row)}</TableCell>
 
       {/*
         Contacto y cuenta en una celda: la cuenta de AutoLibre, si hay, es un

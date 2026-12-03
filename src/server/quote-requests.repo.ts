@@ -35,6 +35,7 @@ import {
   type QuoteSortKey,
   type SetQuoteRequestRubrosInput,
   type UpdateQuoteRequestInput,
+  QUOTE_CONCIERGE_SOURCE,
   quoteUncontactedSql,
 } from '~/lib/quote-requests'
 import type { QuoteVehicleProfile } from '~/lib/quote-vehicle-profile'
@@ -766,7 +767,9 @@ const SELECT_COLUMNS = `
   -- ops.create_quote_request (migracion 012) marca las filas que cargo un
   -- admin a mano asi, en vez de una columna aparte que el backend tendria que
   -- agregar. Ver el comentario de cabecera de esa migracion.
-  (qr.raw_submission->>'source' = 'admin_manual_entry') as entered_manually
+  (qr.raw_submission->>'source' = 'admin_manual_entry') as entered_manually,
+  -- Los arma el bot de WhatsApp de clientes (customer-concierge del backend).
+  coalesce(qr.raw_submission->>'source' = '${QUOTE_CONCIERGE_SOURCE}', false) as built_by_bot
 `
 
 const FROM_JOINS = `
@@ -812,6 +815,7 @@ interface ListRow {
   note_count: number | string
   uncontacted: boolean
   entered_manually: boolean
+  built_by_bot: boolean
   /** Sólo las trae `listQuoteRequests` (`listExtraColumns`); el detalle las lee aparte. */
   vehicle_text?: string | null
   response_count?: number | string | null
@@ -862,6 +866,7 @@ function mapListRow(r: ListRow): QuoteRequestListItem {
     noteCount: toInt(r.note_count),
     uncontacted: r.uncontacted,
     enteredManually: r.entered_manually,
+    builtByBot: r.built_by_bot,
   }
 }
 

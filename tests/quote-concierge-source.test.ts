@@ -33,3 +33,15 @@ test('el predicado sigue marcando el resto de WhatsApp y web, y nunca la app', (
   assert.match(sql, /channel <> 'app'/)
   assert.match(sql, /make_interval\(hours => \$2::int\)/)
 })
+
+// ── La etiqueta del canal ───────────────────────────────────────────────────
+
+test('un pedido del bot se ve como «WhatsApp (bot)»', () => {
+  assert.equal(Q.quoteChannelSourceLabel({ channel: 'whatsapp', builtByBot: true }), 'WhatsApp (bot)')
+})
+
+test('el resto de los pedidos conserva la etiqueta de su canal', () => {
+  assert.equal(Q.quoteChannelSourceLabel({ channel: 'whatsapp', builtByBot: false }), 'WhatsApp')
+  assert.equal(Q.quoteChannelSourceLabel({ channel: 'web', builtByBot: false }), 'Web')
+  assert.equal(Q.quoteChannelSourceLabel({ channel: 'app', builtByBot: false }), 'App')
+})

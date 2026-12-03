@@ -15,7 +15,7 @@ import {
   quoteProposalTotal,
   type QuoteBoardColumn,
   quoteCancellationReasonLabel,
-  quoteChannelLabel,
+  quoteChannelSourceLabel,
   quoteCloseReasonLabel,
   quoteOutcomeLabel,
   quotePublicCode,
@@ -288,7 +288,7 @@ function BoardCard({
             {quotePublicCode(row.publicNumber)}
           </Link>
           <div className="text-xs text-muted-foreground">
-            {quoteAgeLabel(row.ageHours)} · {quoteChannelLabel(row.channel)}
+            {quoteAgeLabel(row.ageHours)} · {quoteChannelSourceLabel(row)}
             {row.enteredManually ? ' · a mano' : ''}
           </div>
         </div>
