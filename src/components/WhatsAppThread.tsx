@@ -10,6 +10,8 @@ import {
 } from '~/fn/whatsapp-inbox'
 import { cn } from '~/lib/utils'
 import {
+  afterHumanReply,
+  botTakeoverNotice,
   canReleaseToBot,
   classifySendError,
   compareMessages,
@@ -239,6 +241,11 @@ export function WhatsAppThread({ initial, onBack }: { initial: ThreadPage; onBac
           await sendWhatsAppMessageFn({ data: { conversationId, clientMessageId, text } })
         applyMessages([message])
         inbox.setServerNow(serverNow)
+        // Clientes atendida por el bot: la respuesta es una toma humana. Se refleja
+        // ya (el aviso se va, aparece «Devolver al bot»); el feed trae después la del backend.
+        const current = inbox.get(conversationId) ?? conversation
+        const taken = afterHumanReply(current)
+        if (taken !== current) inbox.upsert({ ...taken, updatedAt: serverNow })
       } catch (cause) {
         const { kind, text: reason, detail } = classifySendError(cause instanceof Error ? cause.message : String(cause))
         if (detail?.replyState) {
@@ -687,6 +694,7 @@ function Composer({
   const reason = disabledReason(replyState, conversation)
   const tooLong = text.length > WHATSAPP_TEXT_MAX_LENGTH
   const canSend = !reason && !sending && text.trim().length > 0 && !tooLong
+  const takeover = botTakeoverNotice(conversation)
 
   const submit = async () => {
     if (!canSend) return
@@ -719,6 +727,12 @@ function Composer({
         void submit()
       }}
     >
+      {takeover ? (
+        // Aviso, no traba: se puede escribir y mandar igual.
+        <p className="mb-2 rounded-md border border-status-yellow/40 bg-status-yellow-bg px-3 py-1.5 text-xs text-status-yellow">
+          {takeover}
+        </p>
+      ) : null}
       <label htmlFor="whatsapp-composer" className="sr-only">
         Mensaje
       </label>

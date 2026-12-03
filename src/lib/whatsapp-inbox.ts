@@ -392,6 +392,27 @@ export function canReleaseToBot(c: Pick<WhatsAppConversation, 'line' | 'handling
   return c.line === 'customers' && c.handling === 'human'
 }
 
+/**
+ * El aviso arriba del composer cuando el bot atiende la conversación:
+ * responder es una toma humana (el backend la pasa a `human` y el bot se
+ * calla). No traba nada: es sólo para que no se haga sin querer. `null` en
+ * talleres, en `human` y sin `line`.
+ */
+export function botTakeoverNotice(c: Pick<WhatsAppConversation, 'line' | 'handling'>): string | null {
+  if (c.line !== 'customers' || c.handling !== 'bot') return null
+  return 'El bot está atendiendo esta conversación. Si respondés, el bot deja de contestar acá. Lo podés reactivar con «Devolver al bot».'
+}
+
+/**
+ * Cómo queda la conversación apenas sale una respuesta del equipo: en la
+ * línea de clientes atendida por el bot, pasa a `human` (lo hace el backend
+ * al aceptar el saliente). Se aplica ya, sin esperar al sondeo, para que el
+ * aviso se vaya y aparezca «Devolver al bot». En cualquier otro caso, igual.
+ */
+export function afterHumanReply<T extends Pick<WhatsAppConversation, 'line' | 'handling'>>(c: T): T {
+  return c.line === 'customers' && c.handling === 'bot' ? { ...c, handling: 'human' } : c
+}
+
 const BA = 'America/Argentina/Buenos_Aires'
 const listTimeFmt = new Intl.DateTimeFormat('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: BA })
 const listDayFmt = new Intl.DateTimeFormat('es-AR', { day: '2-digit', month: 'short', timeZone: BA })

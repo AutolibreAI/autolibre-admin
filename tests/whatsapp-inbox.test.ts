@@ -2,6 +2,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  afterHumanReply,
+  botTakeoverNotice,
   canReleaseToBot,
   conversationLine,
   handlingLabel,
@@ -166,4 +168,26 @@ test('los errores de release-to-bot, en castellano', () => {
     'No se pudo confirmar. Podés reintentar: devolverla dos veces no manda nada.',
   )
   assert.equal(releaseToBotErrorText('FORBIDDEN'), 'Tu usuario no es admin.')
+})
+
+// ── Aviso antes de responder lo que atiende el bot ──────────────────────────
+
+test('el aviso de toma humana sale sólo en clientes atendida por el bot', () => {
+  assert.equal(
+    botTakeoverNotice({ line: 'customers', handling: 'bot' }),
+    'El bot está atendiendo esta conversación. Si respondés, el bot deja de contestar acá. Lo podés reactivar con «Devolver al bot».',
+  )
+  assert.equal(botTakeoverNotice({ line: 'customers', handling: 'human' }), null)
+  assert.equal(botTakeoverNotice({ line: 'customers', handling: null }), null)
+  assert.equal(botTakeoverNotice({ line: 'partners', handling: 'bot' }), null)
+  assert.equal(botTakeoverNotice({ handling: 'bot' }), null)
+})
+
+test('después de responder, la conversación pasa a persona y se ofrece «Devolver al bot»', () => {
+  const after = afterHumanReply({ line: 'customers', handling: 'bot' })
+  assert.equal(after.handling, 'human')
+  assert.equal(botTakeoverNotice(after), null)
+  assert.equal(canReleaseToBot(after), true)
+  // En talleres no cambia nada.
+  assert.deepEqual(afterHumanReply({ line: 'partners', handling: null }), { line: 'partners', handling: null })
 })
