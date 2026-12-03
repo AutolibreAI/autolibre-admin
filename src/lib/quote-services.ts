@@ -54,6 +54,53 @@ export function sameServiceSet(a: ReadonlyArray<string>, b: ReadonlyArray<string
   return sa.size === sb.size && [...sa].every((x) => sb.has(x))
 }
 
+// ── Qué servicios valen para un pedido (espejo de `servicesForDispatch`) ────
+
+/**
+ * La clave de `raw_submission` con los servicios que SUGIRIÓ quien cargó el
+ * pedido: hoy el bot de WhatsApp de clientes (`SUGGESTED_SERVICES_KEY` del
+ * backend). La escribe sólo el alta del backend.
+ */
+export const QUOTE_SUGGESTED_SERVICES_KEY = 'suggestedServiceSlugs'
+
+/** Los sugeridos guardados, sin repetir. Una clave malformada se ignora ENTERA, como en el backend. */
+export function parseSuggestedServiceSlugs(raw: unknown): Array<string> {
+  if (!Array.isArray(raw) || !raw.every((s): s is string => typeof s === 'string')) return []
+  return [...new Set(raw)]
+}
+
+export type QuoteServicesSource = 'operator' | 'ai' | 'suggested' | 'none'
+
+/**
+ * Qué servicios valen para este pedido, con su fuente. ÚNICA definición de la
+ * precedencia en el panel, espejo de `QuoteRequest.servicesForDispatch()` del
+ * backend (28694d7c):
+ *
+ * 1. La corrección del operador (`quote_request_operator_services`, 0155). En
+ *    el panel cuenta también lo guardado en `ops.quote_request_rubro` (016): es
+ *    una elección de una persona y la sugerencia nunca la pisa.
+ * 2. La clasificación de la IA (`quote_request_services`, 0124): cualquier
+ *    servicio, sin mirar el score.
+ * 3. Sólo si las dos están vacías, los SUGERIDOS por el bot
+ *    (`raw_submission.suggestedServiceSlugs`), en su orden, sin primario, y sin
+ *    los que no están en el catálogo activo.
+ */
+export function quoteServicesInEffect(input: {
+  operatorServiceSlugs: ReadonlyArray<string> | null
+  operatorCategorySlugs: ReadonlyArray<string>
+  aiServiceSlugs: ReadonlyArray<string>
+  rawSuggested: unknown
+  activeServiceSlugs: ReadonlySet<string>
+}): { source: QuoteServicesSource; serviceSlugs: Array<string> } {
+  const operator = input.operatorServiceSlugs ?? []
+  if (operator.length > 0 || input.operatorCategorySlugs.length > 0) {
+    return { source: 'operator', serviceSlugs: [...operator] }
+  }
+  if (input.aiServiceSlugs.length > 0) return { source: 'ai', serviceSlugs: [...input.aiServiceSlugs] }
+  const suggested = parseSuggestedServiceSlugs(input.rawSuggested).filter((s) => input.activeServiceSlugs.has(s))
+  return suggested.length > 0 ? { source: 'suggested', serviceSlugs: suggested } : { source: 'none', serviceSlugs: [] }
+}
+
 // ── Errores ─────────────────────────────────────────────────────────────────
 
 /** Sentinela que arma `backendError(..., { quoteServices: true })`. */

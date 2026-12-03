@@ -238,6 +238,8 @@ export interface RubroStudyRow {
   selected: number
   /** Cuántos de esos pedidos tienen el rubro sólo por la IA (no confirmado por el operador). */
   fromAi: number
+  /** Cuántos lo tienen sólo porque lo sugirió el bot de WhatsApp (sin IA ni operador). */
+  fromBot: number
 }
 
 /**
@@ -249,19 +251,23 @@ export interface RubroStudyRow {
  */
 export function proposalsByRubro(
   facts: ReadonlyArray<ProposalFact>,
-  rubros: ReadonlyMap<string, { categorySlugs: ReadonlyArray<string>; source: 'operator' | 'ai' }>,
+  rubros: ReadonlyMap<string, { categorySlugs: ReadonlyArray<string>; source: 'operator' | 'ai' | 'suggested' }>,
   rubroNames: ReadonlyMap<string, string>,
   range: StudyRange,
 ): Array<RubroStudyRow> {
-  const acc = new Map<string | null, { requests: Set<string>; aiRequests: Set<string>; proposals: number; selected: number }>()
+  const acc = new Map<
+    string | null,
+    { requests: Set<string>; aiRequests: Set<string>; botRequests: Set<string>; proposals: number; selected: number }
+  >()
   for (const f of facts) {
     if (!inRange(f.createdAt, range)) continue
     const r = rubros.get(f.quoteRequestId)
     const slugs: Array<string | null> = r && r.categorySlugs.length > 0 ? [...r.categorySlugs] : [null]
     for (const slug of slugs) {
-      const a = acc.get(slug) ?? { requests: new Set(), aiRequests: new Set(), proposals: 0, selected: 0 }
+      const a = acc.get(slug) ?? { requests: new Set(), aiRequests: new Set(), botRequests: new Set(), proposals: 0, selected: 0 }
       a.requests.add(f.quoteRequestId)
       if (r?.source === 'ai') a.aiRequests.add(f.quoteRequestId)
+      if (r?.source === 'suggested') a.botRequests.add(f.quoteRequestId)
       a.proposals += 1
       if (f.selected) a.selected += 1
       acc.set(slug, a)
@@ -275,6 +281,7 @@ export function proposalsByRubro(
       proposals: a.proposals,
       selected: a.selected,
       fromAi: a.aiRequests.size,
+      fromBot: a.botRequests.size,
     }))
     .sort((x, y) => (x.slug === null ? 1 : y.slug === null ? -1 : y.proposals - x.proposals || x.name.localeCompare(y.name, 'es')))
 }

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, useRouter } from '@tanstack/react-router'
-import { Check, List, Map as MapIcon, MapPin, MessageCircle, Save, Send, Sparkles } from 'lucide-react'
+import { Bot, Check, List, Map as MapIcon, MapPin, MessageCircle, Save, Send, Sparkles } from 'lucide-react'
 import { addQuoteRequestInternalNoteFn } from '~/fn/quote-requests'
 import { correctQuoteRequestServicesFn } from '~/fn/quote-services'
 import { readableQuoteServicesError, sameServiceSet } from '~/lib/quote-services'
@@ -175,8 +175,13 @@ export function PartnerCandidates({
   const ai = detail.aiClassification
   const aiServices = ai.available ? ai.services : []
   const savedServices = savedServiceSlugs ?? []
+  // Sin corrección ni IA, los que sugirió el bot (vacíos en cualquier otro caso).
   const [serviceFilter, setServiceFilter] = useState<Array<string>>(() =>
-    savedServices.length > 0 ? savedServices : aiServices.map((s) => s.serviceSlug),
+    savedServices.length > 0
+      ? savedServices
+      : aiServices.length > 0
+        ? aiServices.map((s) => s.serviceSlug)
+        : detail.suggestedServices.map((s) => s.serviceSlug),
   )
   const [onlyFounding, setOnlyFounding] = useState(false)
   const [order, setOrder] = useState<CandidateOrder>('distance')
@@ -369,6 +374,7 @@ export function PartnerCandidates({
         ) : null}
 
         <AiSuggestion classification={ai} usedForRubros={savedCategorySlugs.length === 0 && savedServices.length === 0} />
+        <BotSuggestion services={detail.suggestedServices} />
 
 
         {selectedCategorySlugs.length === 0 ? (
@@ -702,6 +708,33 @@ function CandidateRow({
           {error}
         </p>
       ) : null}
+    </div>
+  )
+}
+
+/**
+ * Lo que sugirió el bot de WhatsApp al cargar el pedido. Sólo llega cuando NO
+ * hay corrección del operador ni servicios de la IA (`quoteServicesInEffect`):
+ * es lo que usa el despacho, y con eso arrancan tildados rubros y servicios.
+ */
+function BotSuggestion({ services }: { services: QuoteRequestDetail['suggestedServices'] }) {
+  if (services.length === 0) return null
+  return (
+    <div className="space-y-1.5 rounded-md border border-border px-3 py-2">
+      <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Bot className="size-3.5" aria-hidden />
+        Sugeridos por el bot — los rubros y servicios de arriba arrancan tildados con esto. Cambialos si no
+        corresponde.
+      </p>
+      <ul className="flex flex-wrap gap-1.5">
+        {services.map((s) => (
+          <li key={s.serviceSlug}>
+            <Badge variant="outline" className="font-normal">
+              {s.categoryName} · {s.serviceName}
+            </Badge>
+          </li>
+        ))}
+      </ul>
     </div>
   )
 }

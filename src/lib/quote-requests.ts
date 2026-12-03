@@ -1152,6 +1152,13 @@ export interface QuoteRequestDetail extends QuoteRequestListItem {
    * Es una SUGERENCIA: el panel nunca escribe `quote_request_services`.
    */
   aiClassification: QuoteAiClassification
+  /**
+   * Los servicios que SUGIRIÓ el bot de WhatsApp al cargar el pedido
+   * (`raw_submission.suggestedServiceSlugs`), resueltos contra el catálogo
+   * activo. Vacío salvo que NO haya corrección del operador ni servicios de la
+   * IA: misma precedencia que el despacho (`quoteServicesInEffect`).
+   */
+  suggestedServices: Array<QuoteSuggestedService>
   /** "¿Para cuándo?" y repuestos, lo que dijo la persona en la app (0143). */
   timingAndParts: QuoteTimingAndParts
   /**
@@ -1290,6 +1297,14 @@ export type QuoteTimingAndParts =
 export type QuoteAiClassification =
   | { available: false }
   | { available: true; classifiedAt: string | null; services: Array<QuoteAiService> }
+
+/** Un servicio sugerido por el bot: como uno de la IA, sin score (no lo tiene). */
+export interface QuoteSuggestedService {
+  serviceSlug: string
+  serviceName: string
+  categorySlug: string
+  categoryName: string
+}
 
 export interface QuoteAiService {
   serviceSlug: string
@@ -1499,8 +1514,12 @@ export function whatsappOptInLabel(v: boolean | null): string {
 
 // ── Rubro de cada pedido (Estudio de proveedores) ────────────────────────────
 
-/** De dónde salió el rubro: lo que guardó el operador, o lo que sugirió la IA del backend. */
-export type QuoteRubroSource = 'operator' | 'ai'
+/**
+ * De dónde salió el rubro: lo que guardó el operador, lo que sugirió la IA del
+ * backend, o —sin ninguna de las dos— lo que sugirió el bot de WhatsApp al
+ * cargar el pedido (`quoteServicesInEffect`).
+ */
+export type QuoteRubroSource = 'operator' | 'ai' | 'suggested'
 
 export interface QuoteRequestRubros {
   quoteRequestId: string

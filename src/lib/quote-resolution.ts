@@ -100,7 +100,7 @@ export type QuoteResolutionSearch = z.infer<typeof quoteResolutionSearchSchema>
  * que cargó el operador gana sobre la IA. Entre lo del operador, los servicios
  * (más específicos, 0155 del backend) antes que los rubros de `ops` (016).
  */
-export type QuoteResolutionServicesSource = 'operator_services' | 'operator_rubros' | 'ai'
+export type QuoteResolutionServicesSource = 'operator_services' | 'operator_rubros' | 'ai' | 'suggested'
 
 export interface QuoteResolutionRow {
   id: string
@@ -164,6 +164,7 @@ export const QUOTE_RESOLUTION_SERVICES_SOURCE_LABELS: Record<QuoteResolutionServ
   operator_services: 'operador',
   operator_rubros: 'operador (rubro)',
   ai: 'IA',
+  suggested: 'sugeridos por el bot',
 }
 
 // ── CSV ─────────────────────────────────────────────────────────────────────

@@ -245,7 +245,8 @@ function PartnerStudy() {
         <p className="mb-3 max-w-3xl text-sm text-muted-foreground">
           Últimos {search.studyPeriod} días, todos los proveedores (los filtros de arriba no aplican acá). Un pedido con
           dos rubros cuenta en los dos, así que la suma puede pasar el total. «Por IA» = pedidos cuyo rubro sólo lo
-          sugirió el clasificador del backend y nadie lo confirmó.
+          sugirió el clasificador del backend y nadie lo confirmó; «del bot» = pedidos sin IA ni corrección cuyo rubro
+          lo sugirió el bot de WhatsApp.
         </p>
         <div className="overflow-x-auto rounded-lg border border-border bg-card">
           <Table className="min-w-[560px]">
@@ -274,6 +275,7 @@ function PartnerStudy() {
                     <TableCell className="text-right tabular-nums">{formatInt(r.selected)}</TableCell>
                     <TableCell className="text-right tabular-nums text-muted-foreground">
                       {r.slug === null ? '—' : formatInt(r.fromAi)}
+                      {r.slug !== null && r.fromBot > 0 ? ` · ${formatInt(r.fromBot)} del bot` : ''}
                     </TableCell>
                   </TableRow>
                 ))

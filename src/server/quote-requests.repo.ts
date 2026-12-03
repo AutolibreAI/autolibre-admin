@@ -39,7 +39,8 @@ import {
   quoteUncontactedSql,
 } from '~/lib/quote-requests'
 import type { QuoteVehicleProfile } from '~/lib/quote-vehicle-profile'
-import type { QuoteRequestRubros } from '~/lib/quote-requests'
+import type { QuoteRequestRubros, QuoteSuggestedService } from '~/lib/quote-requests'
+import { QUOTE_SUGGESTED_SERVICES_KEY, parseSuggestedServiceSlugs, quoteServicesInEffect } from '~/lib/quote-services'
 
 /**
  * Pedidos de presupuesto.
@@ -239,6 +240,64 @@ async function readRequestedPartners(id: string): Promise<Array<QuoteRequestedPa
     [id],
   )
   return rows.map((r) => ({ id: r.id, name: r.name, status: r.status, coverageZone: r.coverage_zone }))
+}
+
+/** Lo que hay en `raw_submission.suggestedServiceSlugs`, sin mirar nada más. */
+function suggestedKeyOf(rawSubmission: unknown): unknown {
+  return rawSubmission !== null && typeof rawSubmission === 'object'
+    ? (rawSubmission as Record<string, unknown>)[QUOTE_SUGGESTED_SERVICES_KEY]
+    : undefined
+}
+
+/**
+ * Los servicios activos del catálogo con esos slugs, con su rubro. Un slug que
+ * no está (o está inactivo) no vuelve: así se descartan los desconocidos, igual
+ * que en el backend.
+ */
+async function activeServicesBySlug(slugs: ReadonlyArray<string>): Promise<Map<string, QuoteSuggestedService>> {
+  if (slugs.length === 0) return new Map()
+  const rows = await sql<{ service_slug: string; service_name: string; category_slug: string; category_name: string }>(
+    `select s.slug as service_slug, s.name as service_name,
+            c.slug as category_slug, c.name as category_name
+       from services s
+       join service_categories c on c.id = s.category_id
+      where s.slug = any($1::text[]) and s.active and c.active`,
+    [slugs],
+  )
+  return new Map(
+    rows.map((r) => [
+      r.service_slug,
+      { serviceSlug: r.service_slug, serviceName: r.service_name, categorySlug: r.category_slug, categoryName: r.category_name },
+    ]),
+  )
+}
+
+/**
+ * Los servicios que sugirió el bot, SÓLO si están en efecto: sin corrección
+ * del operador (backend u `ops`) y sin servicios de la IA. La precedencia la
+ * decide `quoteServicesInEffect`, no este SQL.
+ */
+async function readSuggestedServices(
+  rawSubmission: unknown,
+  context: {
+    operatorServiceSlugs: Array<string> | null
+    operatorCategorySlugs: Array<string>
+    ai: QuoteAiClassification
+  },
+): Promise<Array<QuoteSuggestedService>> {
+  const raw = suggestedKeyOf(rawSubmission)
+  const candidates = parseSuggestedServiceSlugs(raw)
+  const input = {
+    operatorServiceSlugs: context.operatorServiceSlugs,
+    operatorCategorySlugs: context.operatorCategorySlugs,
+    aiServiceSlugs: context.ai.available ? context.ai.services.map((s) => s.serviceSlug) : [],
+    rawSuggested: raw,
+  }
+  // Primero sin catálogo: si mandan la corrección o la IA, ni se consulta.
+  if (quoteServicesInEffect({ ...input, activeServiceSlugs: new Set(candidates) }).source !== 'suggested') return []
+  const active = await activeServicesBySlug(candidates)
+  const effect = quoteServicesInEffect({ ...input, activeServiceSlugs: new Set(active.keys()) })
+  return effect.source === 'suggested' ? effect.serviceSlugs.map((slug) => active.get(slug)!) : []
 }
 
 async function readAiClassification(id: string): Promise<QuoteAiClassification> {
@@ -468,6 +527,7 @@ async function readTemplateFacts(
   vehicleId: string | null,
   operatorServiceSlugs: Array<string> | null,
   ai: QuoteAiClassification,
+  suggestedServices: Array<QuoteSuggestedService>,
 ): Promise<QuoteTemplateFacts> {
   let serviceNames: Array<string> = []
   if (operatorServiceSlugs && operatorServiceSlugs.length > 0) {
@@ -483,6 +543,8 @@ async function readTemplateFacts(
   } else if (ai.available) {
     serviceNames = ai.services.filter((s) => s.score >= AI_SERVICE_LOW_SCORE).map((s) => s.serviceName)
   }
+  // Sin corrección ni IA, lo que sugirió el bot (vacío en cualquier otro caso).
+  if (serviceNames.length === 0) serviceNames = suggestedServices.map((s) => s.serviceName)
 
   let motor: string | null = null
   if (vehicleId) {
@@ -1481,7 +1543,12 @@ export async function findQuoteRequestDetail(
   const timingAndParts = await readTimingAndParts(id)
   const requestVehicleCatalog = await readRequestVehicleCatalog(id)
   const requestedPartners = await readRequestedPartners(id)
-  const templateFacts = await readTemplateFacts(id, r.vehicle_id, operatorServiceSlugs, aiClassification)
+  const suggestedServices = await readSuggestedServices(r.raw_submission, {
+    operatorServiceSlugs,
+    operatorCategorySlugs: rubros.map((row) => row.category_slug),
+    ai: aiClassification,
+  })
+  const templateFacts = await readTemplateFacts(id, r.vehicle_id, operatorServiceSlugs, aiClassification, suggestedServices)
   const has036 = await quote036Available()
   const origin = await readOrigin(id, has036)
   const campaignWritable = await quoteCampaignAvailable()
@@ -1511,6 +1578,7 @@ export async function findQuoteRequestDetail(
     locationProvince: r.location_province ?? geocodeRead.geocodedProvince,
     editAvailable,
     aiClassification,
+    suggestedServices,
     timingAndParts,
     requestVehicleCatalog,
     requestedPartners,
@@ -2147,7 +2215,12 @@ export async function findQuoteVehicleProfile(
  * clasificador del backend (`quote_request_services`, 0124). Un pedido sin
  * ninguna de las dos no aparece en el resultado: es «sin rubro».
  *
- * Las dos tablas tienen guard propio (`to_regclass`): una base sin la 016 o sin
+ * Sin ninguna de las dos (ni corrección de servicios del backend, 0155), los
+ * rubros de los servicios que SUGIRIÓ el bot de WhatsApp al cargarlo
+ * (`raw_submission.suggestedServiceSlugs`), con fuente `suggested`. La
+ * precedencia es `quoteServicesInEffect`, la misma del despacho.
+ *
+ * Las tablas tienen guard propio (`to_regclass`): una base sin la 016 o sin
  * la 0124 devuelve lo que pueda, nunca un 500. Sólo slugs: ni descripción ni
  * datos de la persona.
  */
@@ -2158,9 +2231,10 @@ export async function listQuoteRequestRubros(
   void opts.signal
   if (quoteRequestIds.length === 0) return []
 
-  const guard = await sqlOne<{ ops: boolean; ai: boolean }>(
+  const guard = await sqlOne<{ ops: boolean; ai: boolean; corrections: boolean }>(
     `select to_regclass('ops.quote_request_rubro') is not null as ops,
-            to_regclass('public.quote_request_services') is not null as ai`,
+            to_regclass('public.quote_request_services') is not null as ai,
+            to_regclass('public.quote_request_operator_services') is not null as corrections`,
   )
   const byRequest = new Map<string, QuoteRequestRubros>()
 
@@ -2189,6 +2263,43 @@ export async function listQuoteRequestRubros(
       if (!byRequest.has(r.quote_request_id)) {
         byRequest.set(r.quote_request_id, { quoteRequestId: r.quote_request_id, categorySlugs: r.slugs, source: 'ai' })
       }
+    }
+  }
+
+  // Los sugeridos por el bot, sólo para los que quedaron sin rubro.
+  const pending = quoteRequestIds.filter((id) => !byRequest.has(id))
+  if (pending.length > 0) {
+    const corrected = new Set(
+      guard?.corrections
+        ? (
+            await sql<{ quote_request_id: string }>(
+              `select distinct quote_request_id from quote_request_operator_services where quote_request_id = any($1::uuid[])`,
+              [pending],
+            )
+          ).map((r) => r.quote_request_id)
+        : [],
+    )
+    const rows = await sql<{ id: string; suggested: unknown }>(
+      `select id, raw_submission->'${QUOTE_SUGGESTED_SERVICES_KEY}' as suggested
+         from quote_requests
+        where id = any($1::uuid[])
+          and jsonb_typeof(raw_submission->'${QUOTE_SUGGESTED_SERVICES_KEY}') = 'array'`,
+      [pending],
+    )
+    const active = await activeServicesBySlug([...new Set(rows.flatMap((r) => parseSuggestedServiceSlugs(r.suggested)))])
+    for (const r of rows) {
+      // Una corrección sin rubros en `ops` (el espejo falló) también apaga los sugeridos.
+      if (corrected.has(r.id)) continue
+      const effect = quoteServicesInEffect({
+        operatorServiceSlugs: [],
+        operatorCategorySlugs: [],
+        aiServiceSlugs: [],
+        rawSuggested: r.suggested,
+        activeServiceSlugs: new Set(active.keys()),
+      })
+      if (effect.source !== 'suggested') continue
+      const categorySlugs = [...new Set(effect.serviceSlugs.map((s) => active.get(s)!.categorySlug))].sort()
+      byRequest.set(r.id, { quoteRequestId: r.id, categorySlugs, source: 'suggested' })
     }
   }
 

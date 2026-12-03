@@ -5,6 +5,7 @@ import { quoteProposalsAvailability } from './quote-proposals.repo'
 import { notDuplicatePredicate } from './quote-requests.repo'
 import { QUOTE_USER_FLOW_COLUMNS, quoteUserFlowColumnsAvailability } from './quote-user-flow.repo'
 import { AI_SERVICE_LOW_SCORE } from '~/lib/quote-requests'
+import { QUOTE_SUGGESTED_SERVICES_KEY, quoteServicesInEffect } from '~/lib/quote-services'
 import type {
   QuoteResolutionPartnerOption,
   QuoteResolutionRow,
@@ -104,6 +105,25 @@ export function selectPieces(p: Pieces): { columns: string; joins: string } {
             and qrs.score >= ${Number(AI_SERVICE_LOW_SCORE)}
        ) end`
     : `null::text[]`
+  // TODOS los servicios de la IA, sin el umbral: para la precedencia alcanza
+  // con que haya uno (como en el backend), aunque no se muestre por dudoso.
+  const aiSlugs = p.ai
+    ? `(select array_agg(sv.slug)
+          from quote_request_services qrs
+          join services sv on sv.id = qrs.service_id
+         where qrs.quote_request_id = qr.id)`
+    : `null::text[]`
+  // Los sugeridos por el bot: la clave cruda (la precedencia y el formato los
+  // decide `quoteServicesInEffect`) y los que están activos en el catálogo.
+  const suggestedRaw = `qr.raw_submission->'${QUOTE_SUGGESTED_SERVICES_KEY}'`
+  const suggested = `${suggestedRaw} as suggested_raw,
+      case when jsonb_typeof(${suggestedRaw}) = 'array' then (
+        select jsonb_agg(jsonb_build_object('slug', sv.slug, 'name', sv.name))
+          from services sv
+          join service_categories c on c.id = sv.category_id
+         where sv.active and c.active
+           and sv.slug in (select jsonb_array_elements_text(${suggestedRaw}))
+      ) end as suggested_active`
 
   // Activas: las retiradas liberaron su lugar. Elegida: el nombre resuelto igual
   // que `quote-proposals.repo.ts` (`coalesce(pa.name, p.provider_name)`).
@@ -136,6 +156,8 @@ export function selectPieces(p: Pieces): { columns: string; joins: string } {
       ${opServices} as op_services,
       ${rubros} as op_rubros,
       ${ai} as ai_services,
+      ${aiSlugs} as ai_slugs,
+      ${suggested},
       ${proposals},
       ${flow},
       ${notHired}`,
@@ -172,6 +194,9 @@ interface ResolutionRow {
   op_services: Array<string> | null
   op_rubros: Array<string> | null
   ai_services: Array<string> | null
+  ai_slugs: Array<string> | null
+  suggested_raw: unknown
+  suggested_active: Array<{ slug: string; name: string }> | null
   active_proposals: number | string | null
   user_outcome: string | null
   outcome: string | null
@@ -192,11 +217,25 @@ interface ResolutionRow {
 
 const toSource = (v: string | null): QuoteUserFlowSource | null => (v === 'user' || v === 'operator' ? v : null)
 
-/** La precedencia de «Rubro / servicio»: operador (servicios, después rubros) → IA. */
+/**
+ * La precedencia de «Rubro / servicio»: operador (servicios, después rubros) →
+ * IA → lo que sugirió el bot. Los sugeridos sólo si `quoteServicesInEffect`
+ * (la regla del despacho) dice que están en efecto: con un solo servicio de la
+ * IA, aunque sea dudoso y no se muestre, no salen.
+ */
 function pickServices(r: ResolutionRow): { services: Array<string>; source: QuoteResolutionServicesSource | null } {
   if (r.op_services?.length) return { services: r.op_services, source: 'operator_services' }
   if (r.op_rubros?.length) return { services: r.op_rubros, source: 'operator_rubros' }
   if (r.ai_services?.length) return { services: r.ai_services, source: 'ai' }
+  const names = new Map((r.suggested_active ?? []).map((s) => [s.slug, s.name]))
+  const effect = quoteServicesInEffect({
+    operatorServiceSlugs: [],
+    operatorCategorySlugs: [],
+    aiServiceSlugs: r.ai_slugs ?? [],
+    rawSuggested: r.suggested_raw,
+    activeServiceSlugs: new Set(names.keys()),
+  })
+  if (effect.source === 'suggested') return { services: effect.serviceSlugs.map((s) => names.get(s)!), source: 'suggested' }
   return { services: [], source: null }
 }
 

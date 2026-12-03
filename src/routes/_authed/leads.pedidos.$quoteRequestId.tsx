@@ -186,6 +186,9 @@ export const Route = createFileRoute('/_authed/leads/pedidos/$quoteRequestId')({
     const ai = result.detail.aiClassification
     const aiCategorySlugs = ai.available ? [...new Set(ai.services.map((s) => s.categorySlug))] : []
     const operatorCategorySlugs = familiesOfServices(catalog, result.detail.operatorServiceSlugs ?? [])
+    // Último recurso, los rubros que sugirió el bot de WhatsApp: el repo ya los
+    // deja vacíos si hay corrección o IA (`quoteServicesInEffect`).
+    const suggestedCategorySlugs = [...new Set(result.detail.suggestedServices.map((s) => s.categorySlug))]
     const effectiveCategorySlugs =
       deps.quoteRubros.length > 0
         ? deps.quoteRubros
@@ -193,7 +196,9 @@ export const Route = createFileRoute('/_authed/leads/pedidos/$quoteRequestId')({
           ? result.detail.rubroCategorySlugs
           : operatorCategorySlugs.length > 0
             ? operatorCategorySlugs
-            : aiCategorySlugs
+            : aiCategorySlugs.length > 0
+              ? aiCategorySlugs
+              : suggestedCategorySlugs
 
     const candidates =
       effectiveCategorySlugs.length > 0
