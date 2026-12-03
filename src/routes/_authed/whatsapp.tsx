@@ -172,9 +172,12 @@ function WhatsAppLayout() {
                 ) : null}
               </button>
             ))}
-            <span className="ml-auto self-center text-xs text-muted-foreground">
-              Provisorio: una conversación es de Proveedores si el número es de un taller.
-            </span>
+            {conversations.some((c) => !c.line) ? (
+              // Sólo contra un backend sin `line`: ahí la pestaña se deduce por el número.
+              <span className="ml-auto self-center text-xs text-muted-foreground">
+                Provisorio: una conversación es de Proveedores si el número es de un taller.
+              </span>
+            ) : null}
           </div>
           <div
             ref={frame.ref}

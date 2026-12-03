@@ -35,9 +35,9 @@ import { useWhatsAppBackgroundPoll, useWhatsAppSound, useWhatsAppUnread } from '
  * Un solo sondeo a la vez, por el rate limit del backend: con el panel
  * abierto sondea su provider; cerrado y fuera de `/whatsapp`, el de fondo.
  *
- * ⚠ La línea de cada conversación es PROVISORIA (`conversationLine`): el
- * backend todavía no guarda por cuál número entró. Responder sale por el
- * número que el backend tenga configurado — hoy hay uno solo.
+ * La pestaña sale de `line` del backend (`conversationLine`): `customers` →
+ * Usuarios, `partners` → Proveedores. Responder sale siempre por la línea de
+ * la conversación: eso lo garantiza el backend, el panel no elige número.
  */
 export function WhatsAppDock() {
   const pathname = useRouterState({ select: (s) => s.location.pathname })

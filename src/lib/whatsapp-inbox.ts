@@ -85,9 +85,10 @@ export const whatsappConversationSchema = z.object({
     .nullable(),
   updatedAt: z.string(),
   /**
-   * Por cuál de NUESTROS números entró la conversación. **Todavía no existe en
-   * el backend** (`docs/pedido-backend-whatsapp-lineas.md`): opcional hasta
-   * que lo despliegue. Mientras falte, `conversationLine()` lo deduce.
+   * Por cuál de NUESTROS números entró la conversación: `partners` (talleres)
+   * o `customers` (clientes, la del bot). Lo manda el backend desde la rama
+   * del bot de clientes; opcional para no romper contra uno desplegado sin
+   * él. Mientras falte, `conversationLine()` lo deduce.
    */
   line: z.string().optional(),
   /**
@@ -365,11 +366,18 @@ export const WHATSAPP_LINE_LABELS: Record<WhatsAppLine, string> = {
 /** Search param de `/whatsapp` (calificado: nunca `line` pelado). */
 export const whatsappLineParam = z.enum(WHATSAPP_LINES).optional().catch(undefined)
 
-/** Lo que el backend vaya a mandar en `line`, mapeado a nuestras pestañas. */
+/**
+ * Lo que el backend manda en `line`, mapeado a nuestras pestañas. Los valores
+ * reales son `partners` y `customers` (`WhatsappLine` del backend); el resto
+ * son los nombres que se barajaron en el pedido y quedan por tolerancia.
+ * `customers` es la línea del bot de clientes: va a **Usuarios**, que es
+ * justamente la pestaña del bot y el pase a humano.
+ */
 const BACKEND_LINE: Record<string, WhatsAppLine> = {
   partners: 'proveedores',
   providers: 'proveedores',
   proveedores: 'proveedores',
+  customers: 'usuarios',
   users: 'usuarios',
   usuarios: 'usuarios',
 }
@@ -377,11 +385,14 @@ const BACKEND_LINE: Record<string, WhatsAppLine> = {
 /**
  * A qué pestaña va una conversación.
  *
- * ⚠ PROVISORIO (2026-11-20): `whatsapp_conversations` no guarda por cuál de
- * nuestros números entró. Mientras el backend no mande `line`, si el número
- * coincide con un proveedor (`partners` no vacío, el cruce lo hace el backend
- * con el WhatsApp normalizado) va a Proveedores; si no, a Usuarios. El día que
- * llegue `line`, ése manda y esta deducción se borra.
+ * Si el backend manda `line`, ESO manda — también por encima de que el número
+ * sea de un taller: un taller que le escribe a la línea de clientes es un
+ * cliente en esa conversación, y la respuesta sale por la línea de clientes.
+ *
+ * Sin `line` (un backend desplegado antes de las dos líneas) se deduce por el
+ * número: si coincide con un proveedor (`partners` no vacío, el cruce lo hace
+ * el backend con el WhatsApp normalizado) va a Proveedores; si no, a Usuarios.
+ * Esa deducción se borra cuando producción mande `line` siempre.
  * → `docs/pedido-backend-whatsapp-lineas.md`
  */
 export function conversationLine(c: Pick<WhatsAppConversation, 'line' | 'partners'>): WhatsAppLine {
