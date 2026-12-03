@@ -2,9 +2,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  canReleaseToBot,
   conversationLine,
   handlingLabel,
   listConversationsInputSchema,
+  releaseToBotErrorText,
+  releaseToBotResultSchema,
   unreadByLine,
   waitingFilterUnsupported,
   waitingSinceLabel,
@@ -114,4 +117,53 @@ test('un 400 al pedir el filtro de espera = el backend no lo tiene; un 503 no', 
   assert.equal(waitingFilterUnsupported(err(400, 'VALIDATION_ERROR')), true)
   assert.equal(waitingFilterUnsupported(err(503)), false)
   assert.equal(waitingFilterUnsupported('BACKEND_UNREACHABLE:http://x'), false)
+})
+
+// ── Devolver al bot ─────────────────────────────────────────────────────────
+
+test('«Devolver al bot» sólo en una conversación de clientes que atiende una persona', () => {
+  assert.equal(canReleaseToBot({ line: 'customers', handling: 'human' }), true)
+  assert.equal(canReleaseToBot({ line: 'customers', handling: 'bot' }), false)
+  assert.equal(canReleaseToBot({ line: 'customers', handling: null }), false)
+  // La de talleres da 404 en el backend: ni se ofrece.
+  assert.equal(canReleaseToBot({ line: 'partners', handling: 'human' }), false)
+  // Sin `line` no se sabe de qué línea es: no se ofrece.
+  assert.equal(canReleaseToBot({ handling: 'human' }), false)
+})
+
+test('la respuesta de release-to-bot se valida', () => {
+  const ok = releaseToBotResultSchema.parse({ handling: 'bot', handoffRequestedAt: null, serverNow: '2026-12-03T12:00:00.000Z' })
+  assert.equal(ok.handling, 'bot')
+  assert.throws(() => releaseToBotResultSchema.parse({ handling: 'bot' }))
+})
+
+test('los errores de release-to-bot, en castellano', () => {
+  const err = (status: number, code = '') =>
+    whatsappInboxErrorMessage({ status, code, message: 'x', sessionWindowExpiresAt: null, replyState: null })
+  assert.equal(releaseToBotErrorText(err(404, 'NOT_FOUND')), 'Esta conversación ya no existe o no es de la línea de clientes.')
+  assert.equal(
+    releaseToBotErrorText(err(404)),
+    'El backend desplegado todavía no permite devolver conversaciones al bot.',
+  )
+  assert.equal(releaseToBotErrorText(err(400, 'VALIDATION_ERROR')), 'El id de la conversación no es válido. Recargá la pantalla.')
+  assert.equal(releaseToBotErrorText(err(403)), 'Tu usuario no es admin en el backend.')
+  assert.equal(releaseToBotErrorText(err(401)), 'El backend no reconoció tu sesión. Cerrá sesión y volvé a entrar.')
+  assert.equal(
+    releaseToBotErrorText(err(429)),
+    'Demasiados pedidos al backend. Esperá unos segundos y probá de nuevo.',
+  )
+  // Idempotente y no manda nada: reintentar es seguro, y se dice.
+  assert.equal(
+    releaseToBotErrorText(err(503)),
+    'El backend no respondió. Podés reintentar: devolverla dos veces no manda nada.',
+  )
+  assert.equal(
+    releaseToBotErrorText('BACKEND_UNREACHABLE:http://localhost:3005/api/v1'),
+    'No se pudo contactar al backend. Podés reintentar: devolverla dos veces no manda nada.',
+  )
+  assert.equal(
+    releaseToBotErrorText('The operation was aborted due to timeout'),
+    'No se pudo confirmar. Podés reintentar: devolverla dos veces no manda nada.',
+  )
+  assert.equal(releaseToBotErrorText('FORBIDDEN'), 'Tu usuario no es admin.')
 })

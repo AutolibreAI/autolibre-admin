@@ -169,6 +169,19 @@ export const sendResultSchema = whatsappMessageSchema.extend({
 /** `replayed` = el backend contestó 200: ese `clientMessageId` ya se había mandado. */
 export type SendResult = z.infer<typeof sendResultSchema> & { replayed: boolean }
 
+/**
+ * 8 · `POST /conversations/:id/release-to-bot` (200). Lo atiende
+ * `customer-concierge`, no el inbox. Idempotente: ya en `bot` contesta lo
+ * mismo. No manda nada: el bot recién habla con el PRÓXIMO mensaje de la
+ * persona. 404 (mismo cuerpo) si no existe o es de la línea de talleres.
+ */
+export const releaseToBotResultSchema = z.object({
+  handling: z.string(),
+  handoffRequestedAt: z.string().nullable(),
+  serverNow: z.string(),
+})
+export type ReleaseToBotResult = z.infer<typeof releaseToBotResultSchema>
+
 // ── Entradas de los server functions ────────────────────────────────────────
 
 /** Los valores de `line` que acepta el backend como filtro (`?line=`). */
@@ -204,6 +217,7 @@ export const markReadInputSchema = z.object({
   conversationId: z.uuid(),
   readUpToMessageId: z.uuid(),
 })
+export const releaseToBotInputSchema = z.object({ conversationId: z.uuid() })
 
 // ── Errores ─────────────────────────────────────────────────────────────────
 
@@ -293,6 +307,30 @@ export function waitingFilterUnsupported(raw: string): boolean {
   return parseWhatsAppInboxError(raw)?.status === 400
 }
 
+const RELEASE_IS_SAFE_TO_RETRY = 'Podés reintentar: devolverla dos veces no manda nada.'
+
+/**
+ * Los errores de «Devolver al bot». El endpoint es idempotente y no manda
+ * nada, así que ante la duda (red, timeout, 5xx) se dice que reintentar es
+ * seguro. El 404 tiene dos lecturas, igual que en el resto de la bandeja: con
+ * `code` es la conversación (no existe, o es de talleres: el backend no las
+ * distingue a propósito); sin `code` es «Cannot POST» (backend sin el endpoint).
+ */
+export function releaseToBotErrorText(raw: string): string {
+  if (raw.startsWith('BACKEND_UNREACHABLE:')) return `No se pudo contactar al backend. ${RELEASE_IS_SAFE_TO_RETRY}`
+  if (raw === 'UNAUTHENTICATED' || raw === 'FORBIDDEN' || raw === WHATSAPP_INBOX_BAD_RESPONSE) {
+    return readableWhatsAppInboxError(raw)
+  }
+  const detail = parseWhatsAppInboxError(raw)
+  if (!detail) return `No se pudo confirmar. ${RELEASE_IS_SAFE_TO_RETRY}`
+  if (detail.status === 404 && !detail.code) return 'El backend desplegado todavía no permite devolver conversaciones al bot.'
+  if (detail.status === 404) return 'Esta conversación ya no existe o no es de la línea de clientes.'
+  if (detail.status === 400) return 'El id de la conversación no es válido. Recargá la pantalla.'
+  if (detail.status === 429) return 'Demasiados pedidos al backend. Esperá unos segundos y probá de nuevo.'
+  if (detail.status >= 500 || detail.status === 0) return `El backend no respondió. ${RELEASE_IS_SAFE_TO_RETRY}`
+  return readableWhatsAppInboxError(raw)
+}
+
 // ── Presentación ────────────────────────────────────────────────────────────
 
 /** Título de una fila: los partners, o el número si no es de ninguno. */
@@ -343,6 +381,15 @@ export const HANDLING_LABELS: Record<string, string> = {
 
 export function handlingLabel(handling: string): string {
   return HANDLING_LABELS[handling] ?? handling
+}
+
+/**
+ * ¿Se ofrece «Devolver al bot»? Sólo en la línea de clientes (en la de
+ * talleres el backend da 404) y sólo si la atiende una persona (en `bot` no
+ * hay nada que devolver). Sin `line` no se sabe de qué línea es: no se ofrece.
+ */
+export function canReleaseToBot(c: Pick<WhatsAppConversation, 'line' | 'handling'>): boolean {
+  return c.line === 'customers' && c.handling === 'human'
 }
 
 const BA = 'America/Argentina/Buenos_Aires'

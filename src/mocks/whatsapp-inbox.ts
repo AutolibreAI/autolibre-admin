@@ -23,7 +23,7 @@
  * Las dos líneas: la mayoría son de `partners`; tres son de `customers` (la
  * del bot), una de ellas de un número que también es de un taller, y otra
  * esperando a una persona. Contestar en `customers` la pasa a `human`, como
- * el backend.
+ * el backend, y «Devolver al bot» (8) la vuelve a `bot`.
  */
 import {
   whatsappInboxErrorMessage,
@@ -32,6 +32,7 @@ import {
   type MessageChanges,
   type PartnerConversations,
   type ReadResult,
+  type ReleaseToBotResult,
   type SendResult,
   type ThreadPage,
   type WhatsAppConversation,
@@ -531,6 +532,22 @@ export async function mockMarkRead(input: { conversationId: string; readUpToMess
   }
   const now = Date.now()
   return { conversation: derive(s, c, now), serverNow: iso(now) }
+}
+
+/** 8 · Como el backend: 404 si no existe o es de talleres; idempotente. */
+export async function mockReleaseToBot(input: { conversationId: string }): Promise<ReleaseToBotResult> {
+  await delay()
+  const s = store()
+  const c = s.conversations.get(input.conversationId)
+  if (!c || c.line !== 'customers') fail(404, 'NOT_FOUND', `WhatsApp conversation ${input.conversationId} not found`)
+  const now = Date.now()
+  if (c.handling === 'human') {
+    c.handling = 'bot'
+    c.handoffRequestedAt = null
+    c.touchedAt = iso(now)
+    c.version = ++s.version
+  }
+  return { handling: 'bot', handoffRequestedAt: null, serverNow: iso(now) }
 }
 
 /** 7 */

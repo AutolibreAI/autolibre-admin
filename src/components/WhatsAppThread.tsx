@@ -1,9 +1,16 @@
 import { Link } from '@tanstack/react-router'
-import { AlertTriangle, ArrowLeft, Check, CheckCheck, HelpCircle, Paperclip } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, Bot, Check, CheckCheck, HelpCircle, Paperclip } from 'lucide-react'
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { getWhatsAppThreadFn, markWhatsAppReadFn, sendWhatsAppMessageFn, whatsappMessageChangesFn } from '~/fn/whatsapp-inbox'
+import {
+  getWhatsAppThreadFn,
+  markWhatsAppReadFn,
+  releaseWhatsAppToBotFn,
+  sendWhatsAppMessageFn,
+  whatsappMessageChangesFn,
+} from '~/fn/whatsapp-inbox'
 import { cn } from '~/lib/utils'
 import {
+  canReleaseToBot,
   classifySendError,
   compareMessages,
   conversationTitle,
@@ -13,6 +20,7 @@ import {
   MESSAGE_STATUS_LABELS,
   parseWhatsAppInboxError,
   readableWhatsAppInboxError,
+  releaseToBotErrorText,
   REPLY_STATE_LABELS,
   WHATSAPP_TEXT_MAX_LENGTH,
   type ThreadPage,
@@ -21,6 +29,7 @@ import {
 } from '~/lib/whatsapp-inbox'
 import { HandlingBadge, useInbox, useServerClock } from '~/components/WhatsAppInbox'
 import { Button } from '~/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '~/components/ui/dialog'
 import { Textarea } from '~/components/ui/textarea'
 
 /**
@@ -372,8 +381,104 @@ function ThreadHeader({
         {conversation.lastReadBy && !conversation.unread ? (
           <div className="mt-1 text-muted-foreground">Leído por {conversation.lastReadBy.name ?? 'un admin borrado'}</div>
         ) : null}
+        {canReleaseToBot(conversation) ? (
+          <div className="mt-2">
+            <ReleaseToBotButton conversation={conversation} />
+          </div>
+        ) : null}
       </div>
     </header>
+  )
+}
+
+/**
+ * «Devolver al bot» (línea de clientes, atendida por una persona). Pide
+ * confirmación con el `Dialog` del panel, como el tablero de pedidos: el bot
+ * vuelve a contestar y eso la persona lo nota. Al confirmar se actualiza el
+ * estado compartido ya (`handling: bot`, fuera de «esperando»), sin esperar
+ * al sondeo; el feed de cambios trae después la versión del backend.
+ */
+function ReleaseToBotButton({ conversation }: { conversation: WhatsAppConversation }) {
+  const inbox = useInbox()
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const confirm = async () => {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await releaseWhatsAppToBotFn({ data: { conversationId: conversation.id } })
+      inbox.setServerNow(res.serverNow)
+      inbox.upsert({
+        ...(inbox.get(conversation.id) ?? conversation),
+        handling: res.handling,
+        handoffRequestedAt: res.handoffRequestedAt,
+        updatedAt: res.serverNow,
+      })
+      inbox.dropWaiting(conversation.id)
+      setOpen(false)
+    } catch (cause) {
+      setError(releaseToBotErrorText(cause instanceof Error ? cause.message : String(cause)))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="gap-1.5"
+        onClick={() => {
+          setError(null)
+          setOpen(true)
+        }}
+      >
+        <Bot className="size-3.5" aria-hidden />
+        Devolver al bot
+      </Button>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          // Mientras viaja el pedido no se cierra: el resultado se tiene que ver.
+          if (!next && !busy) setOpen(false)
+        }}
+      >
+        <DialogContent>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              void confirm()
+            }}
+          >
+            <DialogTitle>¿Devolver la conversación al bot?</DialogTitle>
+            <DialogDescription className="mt-1">{conversationTitle(conversation)}</DialogDescription>
+            <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+              El bot vuelve a atender esta conversación. No le manda nada a la persona: contesta recién cuando vuelva a
+              escribir, y no responde lo que ya se habló con el equipo. Si después hace falta, el bot la puede derivar de
+              nuevo.
+            </p>
+            {error ? (
+              <p role="alert" className="mt-3 text-xs leading-relaxed text-destructive">
+                {error}
+              </p>
+            ) : null}
+            <div className="mt-5 flex justify-end gap-2">
+              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setOpen(false)}>
+                No
+              </Button>
+              <Button type="submit" size="sm" disabled={busy}>
+                {busy ? 'Devolviendo…' : 'Sí, devolver'}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
 

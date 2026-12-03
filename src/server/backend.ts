@@ -40,6 +40,7 @@ import {
   messageChangesSchema,
   partnerConversationsSchema,
   readResultSchema,
+  releaseToBotResultSchema,
   sendResultSchema,
   threadPageSchema,
   whatsappInboxErrorMessage,
@@ -48,6 +49,7 @@ import {
   type MessageChanges,
   type PartnerConversations,
   type ReadResult,
+  type ReleaseToBotResult,
   type SendResult,
   type ThreadPage,
 } from '~/lib/whatsapp-inbox'
@@ -1447,6 +1449,21 @@ export async function markWhatsAppConversationRead(input: {
     'La marca de leído',
   )
   return parseOrThrow(readResultSchema, body)
+}
+
+/**
+ * Devolverle al bot una conversación de la línea de clientes. El endpoint es
+ * de `customer-concierge` (comparte el prefijo del inbox) y es idempotente: un
+ * reintento contesta lo mismo y no manda nada. Sin `requestSignal()`, igual
+ * que el envío: cortarlo a mitad no la des-devuelve.
+ */
+export async function releaseWhatsAppConversationToBot(input: { conversationId: string }): Promise<ReleaseToBotResult> {
+  const { body } = await whatsappFetch(
+    `/admin/whatsapp/conversations/${input.conversationId}/release-to-bot`,
+    { method: 'POST' },
+    'Devolver al bot',
+  )
+  return parseOrThrow(releaseToBotResultSchema, body)
 }
 
 // ── Corregir la ubicación de un pedido (2026-11-09) ─────────────────────────

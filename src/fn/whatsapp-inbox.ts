@@ -5,6 +5,7 @@ import {
   markReadInputSchema,
   messageChangesInputSchema,
   partnerConversationsInputSchema,
+  releaseToBotInputSchema,
   sendMessageInputSchema,
   threadInputSchema,
   type ConversationChanges,
@@ -12,6 +13,7 @@ import {
   type MessageChanges,
   type PartnerConversations,
   type ReadResult,
+  type ReleaseToBotResult,
   type SendResult,
   type ThreadPage,
 } from '~/lib/whatsapp-inbox'
@@ -20,6 +22,7 @@ import {
   getWhatsAppThread,
   listWhatsAppConversations,
   markWhatsAppConversationRead,
+  releaseWhatsAppConversationToBot,
   sendWhatsAppMessage,
   whatsappConversationChanges,
   whatsappMessageChanges,
@@ -31,6 +34,7 @@ import {
   mockListConversations,
   mockMarkRead,
   mockMessageChanges,
+  mockReleaseToBot,
   mockSendMessage,
   mockThread,
 } from '~/mocks/whatsapp-inbox'
@@ -112,4 +116,12 @@ export const markWhatsAppReadFn = createServerFn({ method: 'POST' })
   .validator(markReadInputSchema)
   .handler(async ({ data, context }): Promise<ReadResult> =>
     useMock() ? mockMarkRead(data, { id: context.user.id, name: context.user.name }) : markWhatsAppConversationRead(data),
+  )
+
+/** «Devolver al bot»: sólo la línea de clientes. Sin `requestSignal()`, igual que el envío. */
+export const releaseWhatsAppToBotFn = createServerFn({ method: 'POST' })
+  .middleware([adminMiddleware])
+  .validator(releaseToBotInputSchema)
+  .handler(async ({ data }): Promise<ReleaseToBotResult> =>
+    useMock() ? mockReleaseToBot(data) : releaseWhatsAppConversationToBot(data),
   )
