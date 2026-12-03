@@ -3,6 +3,8 @@ import { EyeOff, List, Map as MapIcon, X } from 'lucide-react'
 import {
   PARTNER_STATUS_FILTER_VALUES,
   PARTNER_STATUS_FILTER_LABELS,
+  PARTNER_VEHICLE_TYPE_FILTERS,
+  PARTNER_VEHICLE_TYPE_FILTER_LABELS,
   partnerSearchSchema,
 } from '~/lib/catalog'
 import { getServiceCatalog, listMarketplacePartners, listPartnerZonesFn } from '~/fn/partners'
@@ -93,7 +95,8 @@ function PartnersListado() {
     search.partnerStatuses.length > 0 ||
     search.partnerCategories.length > 0 ||
     search.partnerServices.length > 0 ||
-    search.partnerZones.length > 0
+    search.partnerZones.length > 0 ||
+    search.partnerVehicleTypes.length > 0
 
   const clearAll = () =>
     setSearch({
@@ -103,6 +106,7 @@ function PartnersListado() {
       partnerCategories: [],
       partnerServices: [],
       partnerZones: [],
+      partnerVehicleTypes: [],
     })
 
   return (
@@ -226,6 +230,28 @@ function PartnersListado() {
               }
             >
               {zone}
+            </Chip>
+          ))}
+        </FilterGroup>
+
+        {/* Lo que declaró en la solicitud de alta; «Sin dato» = sin solicitud o sin respuesta. */}
+        <FilterGroup
+          label="Tipo de vehículo"
+          onClear={search.partnerVehicleTypes.length > 0 ? () => setSearch({ partnerVehicleTypes: [] }) : undefined}
+        >
+          {PARTNER_VEHICLE_TYPE_FILTERS.map((k) => (
+            <Chip
+              key={k}
+              active={search.partnerVehicleTypes.includes(k)}
+              onClick={() =>
+                setSearch({
+                  partnerVehicleTypes: search.partnerVehicleTypes.includes(k)
+                    ? search.partnerVehicleTypes.filter((x) => x !== k)
+                    : [...search.partnerVehicleTypes, k],
+                })
+              }
+            >
+              {PARTNER_VEHICLE_TYPE_FILTER_LABELS[k]}
             </Chip>
           ))}
         </FilterGroup>

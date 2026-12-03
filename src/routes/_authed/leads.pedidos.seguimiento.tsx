@@ -18,6 +18,7 @@ import {
   fmtAuto,
   fmtFecha,
   fmtPhone,
+  followupWrittenStats,
   matchesFollowupSearch,
   que,
   talleres,
@@ -74,6 +75,7 @@ function FollowupPage() {
   const visible = inTab(tab).filter((c) => (!hideSent || !c.sent) && matchesFollowupSearch(c, q))
   const done = contacts.filter((c) => c.sent).length
   const orders = contacts.reduce((s, c) => s + c.pedidos.length, 0)
+  const written = useMemo(() => followupWrittenStats(data.sentPhones, contacts), [data.sentPhones, contacts])
 
   return (
     <>
@@ -96,6 +98,13 @@ function FollowupPage() {
         <span className="font-heading text-4xl font-bold tabular-nums">{done}</span>
         <span className="text-sm text-muted-foreground">de {contacts.length} personas con el mensaje enviado</span>
       </div>
+      {written.written > 0 && (
+        <p className="mb-2 text-sm text-muted-foreground">
+          De las <span className="font-medium text-foreground tabular-nums">{written.written}</span> personas a las que se les escribió,{' '}
+          <span className="font-medium text-status-green tabular-nums">{written.resolved}</span> ya tienen el resultado cargado y salieron
+          de la lista.
+        </p>
+      )}
       <div className="mb-6 h-2 overflow-hidden rounded-full border border-border bg-surface-2">
         <div className="h-full bg-status-green" style={{ width: contacts.length ? `${(100 * done) / contacts.length}%` : '0' }} />
       </div>

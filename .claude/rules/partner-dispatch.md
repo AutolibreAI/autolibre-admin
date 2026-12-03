@@ -222,3 +222,22 @@ ficha), Aliado, modalidad remota, zona · horario, rubros que cubre como badges,
 **Seguimiento**: cada chat va en un `<details>` cerrado («Ver chat (N mensajes)»); a la vista
 quedan el taller, el estado y las fechas. Con varios talleres, los chats abiertos alargaban la ficha
 hasta tapar las propuestas.
+
+## El chat con el taller en el formulario de propuesta (2026-12-03)
+
+`src/lib/partner-outreach-chat.ts`, `src/fn/partner-outreach-chat.ts`,
+`src/server/partner-outreach-chat.repo.ts`, `src/components/PartnerOutreachChat.tsx` (al lado de cada
+propuesta con partner, en el Sheet de `QuoteProposals`) y `ReplyIndicator` en el seguimiento.
+
+- El despacho del taller sale del mismo `GET …/outreach`; el hilo, de la bandeja
+  (`whatsappConversationId`, o la conversación del partner); responder, de
+  `sendWhatsAppMessageFn`. Nada nuevo por HTTP.
+- **Excepción a «ni una lectura SQL de `partner_outreach`»**: `otherOpenOutreachForPartner` lee
+  `partner_id`, `quote_request_id`, `status`, `template_sent_at` y `closed_at` para avisar «este
+  taller tiene otro pedido abierto». Es la única. Se retira cuando el backend filtre los mensajes por
+  pedido → `docs/pedido-backend-chat-pedido-taller.md`.
+- El hilo es por NÚMERO, no por pedido: se muestra desde `templateSentAt` y lo anterior se pliega.
+- «Al detalle» agrega al final del campo (nunca pisa) y el monto se ofrece como botón sólo si
+  «Precio desde» está vacío y la propuesta no va por ítems (`extractAmountSuggestion`: un solo monto
+  con `$` o «pesos/ars», si no nada).
+- Sin despacho del sistema: «No hay chat registrado para este taller en este pedido».

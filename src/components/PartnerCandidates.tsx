@@ -26,6 +26,7 @@ import { Card, CardContent } from '~/components/ui/card'
 import { Chip, FilterGroup } from '~/components/Filters'
 import { MultiSelect } from '~/components/MultiSelect'
 import { cn } from '~/lib/utils'
+import { VehicleTypeLine } from '~/components/VehicleTypeLine'
 import { formatKm } from '~/lib/format'
 import { PartnerMap, type MapPartnerPin } from '~/components/PartnerMap'
 import type { ServiceFamily } from '~/lib/catalog'
@@ -123,6 +124,8 @@ function byCoverage(a: PartnerCandidate, b: PartnerCandidate): number {
 const MIN_LOCATED_SHARE = 0.5
 
 interface PartnerCandidatesProps {
+  /** El vehículo del pedido, para el aviso de tipo (`~/lib/vehicle-body`). */
+  requestVehicle?: { catalogType: string | null; label: string | null } | null
   quoteRequestId: string
   publicNumber: number
   /**
@@ -161,6 +164,7 @@ export function PartnerCandidates({
   selectedCategorySlugs,
   candidates,
   onChangeCategories,
+  requestVehicle = null,
 }: PartnerCandidatesProps) {
   const router = useRouter()
   const [savingRubro, setSavingRubro] = useState(false)
@@ -504,6 +508,7 @@ export function PartnerCandidates({
                     publicNumber={publicNumber}
                     quoteMessage={quoteMessage}
                     requested={requestedIds.has(c.id.toLowerCase())}
+                    requestVehicle={requestVehicle}
                   />
                 ))}
               </div>
@@ -522,6 +527,7 @@ export function PartnerCandidates({
                     publicNumber={publicNumber}
                     quoteMessage={quoteMessage}
                     requested={requestedIds.has(c.id.toLowerCase())}
+                    requestVehicle={requestVehicle}
                   />
                 ))}
               </div>
@@ -539,8 +545,10 @@ function CandidateRow({
   publicNumber,
   quoteMessage,
   requested,
+  requestVehicle,
 }: {
   candidate: PartnerCandidate
+  requestVehicle: { catalogType: string | null; label: string | null } | null
   quoteRequestId: string
   publicNumber: number
   /** La persona eligió este taller desde su ficha en la app. */
@@ -614,6 +622,7 @@ function CandidateRow({
             {c.coverageZone}
             {c.hours ? ` · ${c.hours}` : ''}
           </div>
+          <VehicleTypeLine declared={c.vehicleTypes} requestVehicle={requestVehicle} />
           {c.matchedCategories.length > 0 ? (
             <div className="flex flex-wrap gap-1 pt-1">
               {c.matchedCategories.map((cat) => (

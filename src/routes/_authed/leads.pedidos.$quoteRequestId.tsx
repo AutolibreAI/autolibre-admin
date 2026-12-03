@@ -171,7 +171,7 @@ export const Route = createFileRoute('/_authed/leads/pedidos/$quoteRequestId')({
       getPartnerDispatchFn({ data: params, signal }),
       // Plan y propuestas del mes de cada taller, para la lista del despacho.
       // Si falla, la tarjeta se muestra igual sin esos datos.
-      getDispatchPartnerFactsFn({ signal }).catch(() => null),
+      getDispatchPartnerFactsFn({ data: { quoteRequestId: params.quoteRequestId }, signal }).catch(() => null),
       getQuoteUserFlowProvenanceFn({ data: params, signal }),
     ])
 
@@ -693,6 +693,7 @@ function QuoteRequestScreen() {
         selectedCategorySlugs={effectiveCategorySlugs}
         candidates={candidates}
         onChangeCategories={setQuoteRubros}
+        requestVehicle={dispatchFacts?.requestVehicle ?? null}
       />
 
       <div className="mb-4 grid gap-4 lg:grid-cols-2">

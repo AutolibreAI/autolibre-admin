@@ -250,6 +250,29 @@ export async function listFeePartnerFacts(partnerIds: ReadonlyArray<string>): Pr
   })
 }
 
+/**
+ * Los hechos de Liquidaciones y Paquetes: trabajos confirmados, sus proveedores
+ * y los paquetes. Lo usan las dos pantallas y «Métricas › Cobro por auto», así
+ * los números salen del MISMO lugar. `null` sin la 038.
+ */
+export async function loadFeeFacts(): Promise<{
+  jobs: Array<FeeJobFacts>
+  partners: Array<FeePartnerFacts>
+  packages: PackagesData | null
+} | null> {
+  const [jobs, packages] = await Promise.all([listFeeJobFacts(), listPackagesData()])
+  if (!jobs) return null
+  const ids = new Set<string>()
+  for (const j of jobs) {
+    if (j.selectedPartnerId) ids.add(j.selectedPartnerId)
+    if (j.attribution) ids.add(j.attribution.partnerId)
+    if (j.charge) ids.add(j.charge.partnerId)
+  }
+  for (const p of packages?.packages ?? []) ids.add(p.partnerId)
+  const partners = await listFeePartnerFacts([...ids])
+  return { jobs, partners, packages }
+}
+
 export async function attributePartnerFee(input: AttributePartnerFeeInput, actorId: string): Promise<void> {
   if (!(await partnerFeesAvailable())) throw new Error(PARTNER_FEES_UNAVAILABLE)
   await sql(

@@ -61,3 +61,9 @@ test('enviado: todos los pedidos; pedido nuevo si falta uno', () => {
   const [d] = F.buildFollowupContacts([order(1, { sentAt: '2026-11-20T10:00:00Z' })], '2026-11-25')
   assert.equal(d!.sent, true)
 })
+
+test('progreso: personas escritas y las que ya salieron de la lista', () => {
+  const s = F.followupWrittenStats(['11 2512-0472', '+54 9 11 2512-0472', '011 4444-5555', ''], [{ key: '5491125120472' }])
+  assert.equal(s.written, 2)
+  assert.equal(s.resolved, 1)
+})

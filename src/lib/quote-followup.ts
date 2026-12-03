@@ -200,7 +200,7 @@ export const FOLLOWUP_QUICK_REPLIES: ReadonlyArray<{ when: string; admin: string
 
 // ── Agrupado ────────────────────────────────────────────────────────────────
 
-function phoneKey(tel: string | null): { key: string; wa: string | null } | null {
+export function phoneKey(tel: string | null): { key: string; wa: string | null } | null {
   if (!tel) return null
   const wa = toWhatsAppAR(tel)
   if (wa.ok) return { key: wa.digits, wa: wa.digits }
@@ -256,4 +256,23 @@ export function matchesFollowupSearch(c: FollowupContact, q: string): boolean {
     .join(' ')
     .toLowerCase()
   return hay.includes(s)
+}
+
+/**
+ * Personas a las que se les escribió (por teléfono normalizado) y cuántas de
+ * ellas ya no están en la lista: les cargaron el resultado de todos sus pedidos.
+ */
+export function followupWrittenStats(
+  sentPhones: ReadonlyArray<string>,
+  contacts: ReadonlyArray<Pick<FollowupContact, 'key'>>,
+): { written: number; resolved: number } {
+  const keys = new Set<string>()
+  for (const t of sentPhones) {
+    const k = phoneKey(t)
+    if (k) keys.add(k.key)
+  }
+  const inList = new Set(contacts.map((c) => c.key))
+  let resolved = 0
+  for (const k of keys) if (!inList.has(k)) resolved++
+  return { written: keys.size, resolved }
 }

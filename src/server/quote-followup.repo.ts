@@ -138,6 +138,23 @@ export async function listFollowupOrders(): Promise<{ rows: Array<FollowupOrder>
   }
 }
 
+/**
+ * Los teléfonos de TODOS los pedidos con envío guardado, estén o no en la lista
+ * de hoy. La pantalla los normaliza igual que a los contactos y cuenta cuántas
+ * personas a las que se les escribió ya no aparecen (les cargaron el
+ * resultado). Sólo el teléfono: no hace falta nada más.
+ */
+export async function listFollowupSentPhones(): Promise<Array<string>> {
+  if (!(await followupSendsAvailable())) return []
+  const rows = await sql<{ tel: string | null }>(
+    `select distinct coalesce(nullif(btrim(qr.contact_phone), ''), u.phone) as tel
+       from ops.quote_followup_send fs
+       join quote_requests qr on qr.id = fs.quote_request_id
+       left join users u on u.id = qr.user_id`,
+  )
+  return rows.map((r) => r.tel).filter((t): t is string => !!t)
+}
+
 export async function setFollowupSent(ids: ReadonlyArray<string>, sent: boolean, actorId: string): Promise<number> {
   if (!(await followupSendsAvailable())) throw new Error('FOLLOWUP_UNAVAILABLE')
   const row = await sqlOne<{ n: number }>(

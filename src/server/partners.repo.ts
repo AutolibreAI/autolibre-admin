@@ -689,6 +689,7 @@ interface PartnerRow {
   latitude: string | number | null
   longitude: string | number | null
   created_at: Date
+  vehicle_types: Array<string> | null
 }
 
 /**
@@ -758,7 +759,9 @@ export async function listPartners(
                 '[]'::jsonb) AS categories,
               NOT EXISTS (
                 SELECT 1 FROM partner_services x WHERE x.partner_id = p.id
-              ) AS invisible
+              ) AS invisible,
+              -- Tipos de vehículo de la solicitud de alta (sin solicitud = NULL).
+              (SELECT a.vehicle_types FROM partner_applications a WHERE a.id = p.application_id) AS vehicle_types
          FROM partners p
          LEFT JOIN partner_services ps ON ps.partner_id = p.id
          LEFT JOIN services s ON s.id = ps.service_id AND s.active
@@ -782,6 +785,16 @@ export async function listPartners(
         AND (cardinality($6::text[]) = 0 OR EXISTS (
               SELECT 1 FROM unnest($6::text[]) AS z
                WHERE t.coverage_zone ILIKE '%' || z || '%'))
+        -- Mismo corte que normalizeDeclaredKinds (~/lib/vehicle-body).
+        AND (cardinality($7::text[]) = 0 OR EXISTS (
+              SELECT 1 FROM unnest($7::text[]) AS k
+               WHERE (k = 'sin_dato' AND coalesce(cardinality(t.vehicle_types), 0) = 0)
+                  OR EXISTS (
+                       SELECT 1 FROM unnest(t.vehicle_types) AS v
+                        WHERE (k = 'motos' AND v ILIKE '%moto%')
+                           OR (k = 'pickups' AND v NOT ILIKE '%moto%' AND (v ILIKE '%pick%' OR v ILIKE '%camioneta%'))
+                           OR (k = 'suvs' AND v NOT ILIKE '%moto%' AND v ILIKE '%suv%')
+                           OR (k = 'autos' AND v NOT ILIKE '%moto%' AND v ILIKE '%auto%'))))
       ORDER BY ${orderBy} ${search.dir} NULLS LAST, t.name ASC`,
     [
       search.q ?? null,
@@ -790,6 +803,7 @@ export async function listPartners(
       search.partnerCategories,
       search.partnerServices,
       search.partnerZones,
+      search.partnerVehicleTypes,
     ],
   )
 
@@ -812,6 +826,7 @@ export async function listPartners(
       r.latitude === null || r.longitude === null ? null : { lat: Number(r.latitude), lng: Number(r.longitude) },
     publicSlug: slugs.get(r.id) ?? null,
     createdAt: new Date(r.created_at).toISOString(),
+    vehicleTypes: r.vehicle_types ?? [],
   }))
 }
 
@@ -1055,6 +1070,12 @@ export async function getPartnerServices(
     application_service_other: string | null
     application_declared_brands: Array<string> | null
     application_declared_fuel_types: Array<string> | null
+    application_vehicle_types: Array<string> | null
+    application_brand_specialized: boolean | null
+    application_how_found: string | null
+    application_how_found_other: string | null
+    application_created_at: Date | null
+    application_raw: Record<string, unknown> | null
     whatsapp: string | null
     email: string | null
     redirect_link: string | null
@@ -1089,6 +1110,12 @@ export async function getPartnerServices(
             a.service_other AS application_service_other,
             a.declared_brands AS application_declared_brands,
             a.declared_fuel_types AS application_declared_fuel_types,
+            a.vehicle_types AS application_vehicle_types,
+            a.brand_specialized AS application_brand_specialized,
+            a.how_found AS application_how_found,
+            a.how_found_other AS application_how_found_other,
+            a.created_at AS application_created_at,
+            a.raw_submission AS application_raw,
             p.whatsapp, p.email, p.redirect_link, p.hours, p.address,
             p.latitude, p.longitude,
             p.logo_url, a.raw_submission->>'logoUrl' AS application_logo_url,
@@ -1197,6 +1224,12 @@ export async function getPartnerServices(
       applicationServiceOther: partner.application_service_other,
       applicationDeclaredBrands: partner.application_declared_brands ?? [],
       applicationDeclaredFuelTypes: partner.application_declared_fuel_types ?? [],
+      applicationVehicleTypes: partner.application_vehicle_types ?? [],
+      applicationBrandSpecialized: partner.application_brand_specialized,
+      applicationHowFound: partner.application_how_found,
+      applicationHowFoundOther: partner.application_how_found_other,
+      applicationCreatedAt: partner.application_created_at ? new Date(partner.application_created_at).toISOString() : null,
+      applicationExtras: applicationExtras(partner.application_raw),
       whatsapp: partner.whatsapp,
       email: partner.email,
       redirectLink: partner.redirect_link,
@@ -1224,6 +1257,41 @@ export async function getPartnerServices(
     assignedServiceIds: assigned.map((a) => a.service_id),
     suggestions,
   }
+}
+
+/**
+ * Las claves de `raw_submission` que ya se muestran por columna, o que son
+ * datos de contacto / internos: no se repiten en «Otros datos del formulario».
+ * Comparación sin mayúsculas, espacios ni signos (la planilla vieja usaba
+ * «WhatsApp/Tel.», «Contacto (persona)»…).
+ */
+const RAW_HIDDEN_KEYS = new Set(
+  [
+    'businessName', 'whatsapp', 'WhatsApp/Tel.', 'email', 'Email', 'address', 'Direccion', 'latitude', 'longitude',
+    'logoUrl', 'logoKey', 'Logo', 'Contacto (persona)', 'declaredServices', 'declaredBrands', 'declaredFuelTypes',
+    'vehicleTypes', 'serviceOther', 'howFound', 'howFoundOther', 'Servicio/rubro', 'Especializado en marcas',
+    'Tipo de combustible', 'ID', 'Estado', 'Notas', 'Proximo paso', 'Fecha 1er contacto', 'Fecha seguimiento',
+    'Tipo de acuerdo', 'Detalle del acuerdo', 'Canal de contacto', 'Founding partner', 'Proveedor',
+  ].map((k) => k.toLowerCase().replace(/[^a-z0-9]/g, '')),
+)
+
+function applicationExtras(raw: Record<string, unknown> | null): Array<{ key: string; value: string }> {
+  if (!raw || typeof raw !== 'object') return []
+  const out: Array<{ key: string; value: string }> = []
+  for (const [key, v] of Object.entries(raw)) {
+    if (RAW_HIDDEN_KEYS.has(key.toLowerCase().replace(/[^a-z0-9]/g, ''))) continue
+    const value = Array.isArray(v)
+      ? v.map((x) => (typeof x === 'object' ? JSON.stringify(x) : String(x))).join(', ')
+      : v !== null && typeof v === 'object'
+        ? JSON.stringify(v)
+        : v === null || v === undefined
+          ? ''
+          : typeof v === 'boolean'
+            ? v ? 'sí' : 'no'
+            : String(v)
+    if (value.trim()) out.push({ key, value: value.length > 300 ? `${value.slice(0, 297)}…` : value })
+  }
+  return out.sort((a, b) => a.key.localeCompare(b.key))
 }
 
 // ── Consultas 7 y 8: editar los rubros ───────────────────────────────────────
@@ -1577,6 +1645,7 @@ interface CandidateRow {
   distance_km: string | number | null
   latitude: string | number | null
   longitude: string | number | null
+  vehicle_types: Array<string> | null
 }
 
 /**
@@ -1615,6 +1684,7 @@ export async function listPartnerCandidates(
   const rows = await sql<CandidateRow>(
     `SELECT p.id, p.name, p.coverage_zone, p.tier::text AS tier, p.modality, p.hours,
             p.whatsapp, p.address, p.latitude, p.longitude,
+            (SELECT a.vehicle_types FROM partner_applications a WHERE a.id = p.application_id) AS vehicle_types,
             coalesce(
               jsonb_agg(DISTINCT jsonb_build_object('slug', sc.slug, 'name', sc.name))
                 FILTER (WHERE sc.id IS NOT NULL),
@@ -1656,6 +1726,7 @@ export async function listPartnerCandidates(
     address: r.address,
     matchedCategories: [...r.matched_categories].sort((a, b) => a.name.localeCompare(b.name, 'es')),
     matchedServices: [...r.matched_services].sort((a, b) => a.name.localeCompare(b.name, 'es')),
+    vehicleTypes: r.vehicle_types ?? [],
     distanceKm: r.distance_km === null ? null : Number(r.distance_km),
     // El par va junto o no va: `set_partner_location` (007) rechaza uno incompleto.
     location:

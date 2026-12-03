@@ -481,6 +481,11 @@ export interface DispatchPartnerFacts {
   whatsapp: string | null
   /** Propuestas usadas (enviadas + retiradas) en el mes calendario de Buenos Aires. `null` sin el conteo. */
   usedThisMonth: number | null
+  /**
+   * Lo que declaró en la solicitud de alta (`partner_applications.vehicle_types`,
+   * texto crudo). `null` = sin solicitud o sin respuesta: «sin confirmar».
+   */
+  vehicleTypes: Array<string> | null
 }
 
 export interface DispatchPartnerFactsResult {
@@ -488,4 +493,10 @@ export interface DispatchPartnerFactsResult {
   month: string
   usageAvailable: boolean
   byPartner: Record<string, DispatchPartnerFacts>
+  /**
+   * El vehículo del pedido, para el aviso de tipo (`~/lib/vehicle-body`):
+   * `vehicle_catalogs.vehicle_type` y una etiqueta (catálogo o texto escrito).
+   * `null` si no se pidió con un pedido.
+   */
+  requestVehicle?: { catalogType: string | null; label: string | null } | null
 }

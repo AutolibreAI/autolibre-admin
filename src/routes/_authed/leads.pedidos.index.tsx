@@ -26,6 +26,7 @@ import { listQuoteRequestsFn } from '~/fn/quote-requests'
 import { PageHeader, SsrTag } from '~/components/PageHeader'
 import { Chip, FilterGroup } from '~/components/Filters'
 import { SortHeader } from '~/components/SortHeader'
+import { QUOTE_SOURCE_GROUPS, QUOTE_SOURCE_GROUP_LABELS, quoteSourceGroupLabel } from '~/lib/quote-source'
 import { QuoteRequestsUnavailable } from '~/components/QuoteRequestsUnavailable'
 import {
   QuoteStatusBadge,
@@ -130,6 +131,7 @@ function Pedidos() {
     Boolean(search.q) ||
     (!board && search.quoteStatus !== 'all') ||
     search.quoteChannel !== 'all' ||
+    search.quoteSources.length > 0 ||
     search.quoteOutcome !== 'all' ||
     search.quoteUncontacted ||
     search.quoteIncompleteFlow ||
@@ -242,6 +244,28 @@ function Pedidos() {
           ))}
         </FilterGroup>
 
+        {/* Derivado al leer (`~/lib/quote-source`): no reescribe el origen guardado. */}
+        <FilterGroup
+          label="Origen"
+          onClear={search.quoteSources.length > 0 ? () => setSearch({ quoteSources: [] }) : undefined}
+        >
+          {QUOTE_SOURCE_GROUPS.map((g) => (
+            <Chip
+              key={g}
+              active={search.quoteSources.includes(g)}
+              onClick={() =>
+                setSearch({
+                  quoteSources: search.quoteSources.includes(g)
+                    ? search.quoteSources.filter((x) => x !== g)
+                    : [...search.quoteSources, g],
+                })
+              }
+            >
+              {QUOTE_SOURCE_GROUP_LABELS[g]}
+            </Chip>
+          ))}
+        </FilterGroup>
+
         <FilterGroup label="Resultado (operador)">
           <Chip active={search.quoteOutcome === 'all'} onClick={() => setSearch({ quoteOutcome: 'all' })}>
             Todos
@@ -335,6 +359,7 @@ function Pedidos() {
                 <Sort label="Pedido" sortKey="createdAt" search={search} firstClick="desc" />
                 <Sort label="Estado" sortKey="status" search={search} />
                 <Sort label="Canal" sortKey="channel" search={search} />
+                <TableHead>Origen</TableHead>
                 <Sort label="Contacto" sortKey="contact" search={search} />
                 <Sort label="Vehículo" sortKey="plate" search={search} />
                 <Sort label="Propuestas" sortKey="responses" search={search} align="right" firstClick="desc" />
@@ -483,6 +508,10 @@ function QuoteRow({ row }: { row: QuoteRequestListItem }) {
       </TableCell>
 
       <TableCell className="whitespace-nowrap">{quoteChannelLabel(row.channel)}</TableCell>
+
+      <TableCell className={cn('whitespace-nowrap', row.sourceGroup === 'sin_dato' && 'text-muted-foreground')}>
+        {quoteSourceGroupLabel(row.sourceGroup)}
+      </TableCell>
 
       {/*
         Contacto y cuenta en una celda: la cuenta de AutoLibre, si hay, es un

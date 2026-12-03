@@ -51,6 +51,8 @@ export interface PartnerListItem {
   publicSlug: string | null
   /** `partners.created_at` en ISO: la fecha de alta en el directorio. */
   createdAt: string
+  /** Los tipos de vehículo de su solicitud de alta (crudos). `[]` = sin dato. */
+  vehicleTypes: Array<string>
 }
 
 export interface PartnerServicesView {
@@ -90,6 +92,21 @@ export interface PartnerServicesView {
     applicationServiceOther: string | null
     applicationDeclaredBrands: Array<string>
     applicationDeclaredFuelTypes: Array<string>
+    /**
+     * «Respuestas del alta» (2026-12-03): el resto del formulario de la
+     * solicitud, de sólo lectura. Todo `null`/`[]` sin `applicationId`.
+     */
+    applicationVehicleTypes: Array<string>
+    applicationBrandSpecialized: boolean | null
+    applicationHowFound: string | null
+    applicationHowFoundOther: string | null
+    applicationCreatedAt: string | null
+    /**
+     * Lo que vino en `raw_submission` y no tiene columna (modalidad, horarios,
+     * redes, localidad…), como pares legibles. SIN datos de contacto: email,
+     * teléfono, dirección y coordenadas ya están en la ficha o no hacen falta.
+     */
+    applicationExtras: Array<{ key: string; value: string }>
     /**
      * La ficha editable.
      *
@@ -217,6 +234,15 @@ export function multiSelectParam<T extends z.ZodTypeAny>(item: T) {
     .default([])
 }
 
+export const PARTNER_VEHICLE_TYPE_FILTERS = ['autos', 'suvs', 'pickups', 'motos', 'sin_dato'] as const
+export const PARTNER_VEHICLE_TYPE_FILTER_LABELS: Record<(typeof PARTNER_VEHICLE_TYPE_FILTERS)[number], string> = {
+  autos: 'Autos',
+  suvs: 'SUVs',
+  pickups: 'Pickups',
+  motos: 'Motos',
+  sin_dato: 'Sin dato',
+}
+
 export const partnerSearchSchema = z.object({
   q: z.string().trim().max(80).optional(),
   /** Solo los que quedaron sin rubros — el chequeo de la consulta 6. */
@@ -254,6 +280,12 @@ export const partnerSearchSchema = z.object({
    * que `partnerStatuses` arriba, documentada en `.claude/rules/notifications.md`.
    */
   partnerZones: multiSelectParam(z.string().trim().max(200)),
+  /**
+   * Tipo de vehículo que declaró en la solicitud de alta
+   * (`partner_applications.vehicle_types`), más `sin_dato` (sin solicitud o
+   * sin respuesta). O dentro del grupo. → `~/lib/vehicle-body`
+   */
+  partnerVehicleTypes: multiSelectParam(z.enum(PARTNER_VEHICLE_TYPE_FILTERS)),
   /**
    * Default `services` asc: los de menos servicios —los invisibles— van
    * primero. Reproduce el `ORDER BY count(ps.service_id), p.name` que la regla

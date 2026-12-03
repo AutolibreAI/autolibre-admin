@@ -482,7 +482,7 @@ export function QuoteRequestComposer() {
 
             <QuoteTimingFields idPrefix="qrc" value={timing} onChange={setTiming} disabled={busy} />
 
-            <QuoteOriginField id="qrc-origin" value={origin} onChange={setOrigin} disabled={busy} required />
+            <QuoteOriginField id="qrc-origin" value={origin} onChange={setOrigin} disabled={busy} required refText={description} />
 
             <QuoteCampaignField id="qrc-campaign" value={campaign} onChange={setCampaign} disabled={busy} />
 

@@ -1,10 +1,13 @@
-import { createContext, useContext, useReducer, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { Link, useRouter } from '@tanstack/react-router'
 import { MapPin, MessageCircle, RefreshCw, Search, Send, Undo2, X } from 'lucide-react'
 import { Badge } from '~/components/ui/badge'
 import { isRemoteModality, partnerWhatsAppUrl } from '~/lib/partners'
 import { quotePublicCode } from '~/lib/quote-requests'
 import { approvePartnerDispatchFn } from '~/fn/partner-dispatch'
+import { getWhatsAppConversationsByPartnerFn } from '~/fn/whatsapp-inbox'
+import { repliedSince } from '~/lib/partner-outreach-chat'
+import { VehicleTypeLine } from '~/components/VehicleTypeLine'
 import {
   MAX_DISPATCH_SLOTS,
   READINESS_REASON_HINTS,
@@ -713,6 +716,11 @@ function CandidateRow({
           ) : (
             <div className="text-xs text-status-yellow">No cubre ningún rubro pedido</div>
           )}
+          <VehicleTypeLine
+            declared={f ? f.vehicleTypes : null}
+            requestVehicle={facts?.requestVehicle ?? null}
+            known={f !== null}
+          />
           <PlanLine facts={f} />
         </div>
 
@@ -785,6 +793,46 @@ const TONE_CLASSES: Record<OutreachTone, string> = {
   neutral: 'border-border bg-secondary text-muted-foreground',
 }
 
+/**
+ * «Respondió / sin respuesta»: hubo un mensaje ENTRANTE de ese número después
+ * del envío del template. Primero mira los mensajes que ya trae el seguimiento
+ * (el «Sí»/«No» del botón); si no alcanza, el `lastInboundAt` de la
+ * conversación de la bandeja (una respuesta de texto libre). El hilo es por
+ * número, no por pedido: con otro pedido abierto puede ser de ése.
+ */
+function ReplyIndicator({ row }: { row: OutreachRow }) {
+  const since = row.templateSentAt
+  const fromMessages = since ? row.messages.some((m) => m.direction === 'inbound' && Date.parse(m.at) >= Date.parse(since)) : false
+  const [fromInbox, setFromInbox] = useState<boolean | null>(null)
+  useEffect(() => {
+    if (!since || fromMessages || row.respondedAt) return
+    let alive = true
+    getWhatsAppConversationsByPartnerFn({ data: { partnerId: row.partnerId } })
+      .then((r) => {
+        if (alive) setFromInbox(r.items.some((c) => repliedSince(c.lastInboundAt, since) === true))
+      })
+      .catch(() => {
+        if (alive) setFromInbox(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [since, fromMessages, row.respondedAt, row.partnerId])
+  if (!since) return null
+  const replied = fromMessages || row.respondedAt !== null || fromInbox === true
+  if (!replied && fromInbox === null) return null
+  return (
+    <span
+      className={cn(
+        'rounded-full border px-2 py-0.5 text-[11px] font-medium',
+        replied ? TONE_CLASSES.success : TONE_CLASSES.neutral,
+      )}
+    >
+      {replied ? 'respondió' : 'sin respuesta'}
+    </span>
+  )
+}
+
 function OutreachBlock({ row }: { row: OutreachRow }) {
   const stamps: Array<[string, string | null]> = [
     ['aprobado', row.approvedAt],
@@ -812,6 +860,7 @@ function OutreachBlock({ row }: { row: OutreachRow }) {
         {row.failureReason ? (
           <span className="text-xs text-status-red">{failureReasonLabel(row.failureReason)}</span>
         ) : null}
+        <ReplyIndicator row={row} />
         {row.whatsappConversationId ? (
           // Al hilo por el UUID de la conversación: el número NUNCA va a la URL.
           <Link

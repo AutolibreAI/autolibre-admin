@@ -35,6 +35,7 @@ import {
   withdrawQuoteProposalFn,
 } from '~/fn/quote-proposals'
 import { Hint, ItemsEditor, ItemsSummary, PartnerCombobox } from '~/components/QuoteContentFields'
+import { PartnerOutreachChat } from '~/components/PartnerOutreachChat'
 import { Badge } from '~/components/ui/badge'
 import { Button } from '~/components/ui/button'
 import { Card, CardContent } from '~/components/ui/card'
@@ -873,7 +874,7 @@ function ProposalSheet(props: SheetProps) {
   return (
     <Sheet open={open} onOpenChange={handleOpenChange}>
       <SheetTrigger asChild>{trigger}</SheetTrigger>
-      <SheetContent side="right" className="w-full max-w-full bg-card sm:w-[40rem]">
+      <SheetContent side="right" className={cn('w-full max-w-full bg-card sm:w-[40rem]', forms.some((f) => f.partnerId !== null) && 'lg:w-[68rem]')}>
         <form
           className="flex h-full min-h-0 flex-col"
           onSubmit={(e) => {
@@ -935,8 +936,11 @@ function ProposalSheet(props: SheetProps) {
             ) : null}
 
             {forms.map((f, i) => (
-              <ProposalFields
+              <div
                 key={f.key}
+                className={cn(f.partnerId !== null && 'space-y-3 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:gap-3 lg:space-y-0')}
+              >
+              <ProposalFields
                 index={i}
                 form={f}
                 partners={partners}
@@ -949,6 +953,24 @@ function ProposalSheet(props: SheetProps) {
                 onRecommended={(v) => setRecommended(f.key, v)}
                 onRemove={() => setForms((prev) => prev.filter((x) => x.key !== f.key))}
               />
+              {f.partnerId !== null ? (
+                <PartnerOutreachChat
+                  key={f.partnerId}
+                  quoteRequestId={quoteRequestId}
+                  partnerId={f.partnerId}
+                  amountEmpty={f.items.length === 0 && f.amountMin.trim() === ''}
+                  onCopyToDetail={(text) =>
+                    update(f.key, {
+                      description: (f.description.trim() ? `${f.description.trimEnd()}\n${text}` : text).slice(
+                        0,
+                        MAX_PROPOSAL_DESCRIPTION,
+                      ),
+                    })
+                  }
+                  onUseAmount={(n) => update(f.key, { amountMin: amountToInput(n) })}
+                />
+              ) : null}
+              </div>
             ))}
 
             {mode === 'send' ? (

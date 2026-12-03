@@ -18,6 +18,7 @@ import { PartnerMembersCard } from '~/components/PartnerMembersCard'
 import { Button } from '~/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '~/components/ui/card'
 import { Alert, AlertDescription, AlertTitle } from '~/components/ui/alert'
+import { formatDate } from '~/lib/format'
 import { cn } from '~/lib/utils'
 import type { PartnerServicesView, ServiceItem } from '~/lib/catalog'
 
@@ -317,19 +318,46 @@ function PartnerServicesEditor() {
  * dónde leer esto, y la tarjeta lo DICE en vez de desaparecer. Que no
  * aparezca nada se lee como "no declaró nada", que es otra cosa.
  */
+function ChipsBlock({ label, values, empty }: { label: string; values: ReadonlyArray<string>; empty: string }) {
+  return (
+    <div>
+      <p className="mb-1.5 text-xs uppercase tracking-wider text-muted-foreground">{label}</p>
+      {values.length > 0 ? (
+        <div className="flex flex-wrap gap-1.5">
+          {values.map((v) => (
+            <span key={v} className="rounded-md border border-border bg-secondary px-2 py-0.5 text-xs">
+              {v}
+            </span>
+          ))}
+        </div>
+      ) : (
+        <p className="text-sm text-status-yellow">{empty}</p>
+      )}
+    </div>
+  )
+}
+
 function DeclaredCard({ partner }: { partner: PartnerServicesView['partner'] }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Lo que declaró al registrarse</CardTitle>
+        <CardTitle className="text-base">Respuestas del alta</CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
         {!partner.applicationId ? (
           <p className="text-sm text-muted-foreground">
-            Vino de la planilla, no hay formulario.
+            Sin datos del alta (cargado a mano o desde la planilla vieja): no hay formulario de donde leer.
           </p>
         ) : (
           <>
+            {partner.applicationCreatedAt ? (
+              <p className="text-xs text-muted-foreground">Solicitud del {formatDate(partner.applicationCreatedAt)}</p>
+            ) : null}
+            <ChipsBlock
+              label="Tipos de vehículo que atiende"
+              values={partner.applicationVehicleTypes}
+              empty="No respondió (tipo de vehículo sin confirmar)."
+            />
             {partner.declaredServices.length > 0 ? (
               <div>
                 <p className="mb-1.5 text-xs uppercase tracking-wider text-muted-foreground">
@@ -358,6 +386,11 @@ function DeclaredCard({ partner }: { partner: PartnerServicesView['partner'] }) 
                 <p className="text-sm">{partner.applicationServiceOther}</p>
               </div>
             ) : null}
+
+            <p className="text-sm">
+              <span className="text-xs uppercase tracking-wider text-muted-foreground">Especialista de marca: </span>
+              {partner.applicationBrandSpecialized === null ? 'no respondió' : partner.applicationBrandSpecialized ? 'sí' : 'no, trabaja todas'}
+            </p>
 
             {partner.applicationDeclaredBrands.length > 0 ? (
               <div>
@@ -389,8 +422,33 @@ function DeclaredCard({ partner }: { partner: PartnerServicesView['partner'] }) 
               </div>
             ) : null}
 
+            {partner.applicationHowFound || partner.applicationHowFoundOther ? (
+              <div>
+                <p className="mb-1 text-xs uppercase tracking-wider text-muted-foreground">Cómo nos conoció</p>
+                <p className="text-sm">
+                  {[partner.applicationHowFound, partner.applicationHowFoundOther].filter(Boolean).join(' · ')}
+                </p>
+              </div>
+            ) : null}
+
+            {partner.applicationExtras.length > 0 ? (
+              <details className="text-sm">
+                <summary className="cursor-pointer text-xs uppercase tracking-wider text-muted-foreground">
+                  Otros datos del formulario ({partner.applicationExtras.length})
+                </summary>
+                <dl className="mt-1.5 space-y-1">
+                  {partner.applicationExtras.map((e) => (
+                    <div key={e.key} className="grid grid-cols-[minmax(0,10rem)_1fr] gap-2 text-xs">
+                      <dt className="truncate text-muted-foreground" title={e.key}>{e.key}</dt>
+                      <dd className="break-words">{e.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </details>
+            ) : null}
+
             <p className="text-xs leading-relaxed text-muted-foreground">
-              La carga automática mete TODOS los rubros de cada familia declarada, así que
+              Sólo lectura: se editan en la solicitud. La carga automática mete TODOS los rubros de cada familia declarada, así que
               sobre-declara a propósito. Si hay alguno que el taller no hace, sacalo del
               editor de al lado.
             </p>

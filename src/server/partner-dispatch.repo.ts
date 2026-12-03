@@ -29,13 +29,16 @@ export async function partnerDispatchAvailability(opts: { signal?: AbortSignal }
  * `/partners/propuestas` — no toca `partner_outreach`. Un taller del borrador
  * que no esté acá (se pausó entre medio) se muestra sin estos datos.
  */
-export async function dispatchPartnerFacts(): Promise<DispatchPartnerFactsResult> {
+export async function dispatchPartnerFacts(quoteRequestId?: string): Promise<DispatchPartnerFactsResult> {
   const month = baMonthKey(new Date())
   const [partners, usage] = await Promise.all([
-    sql<{ id: string; tier: string | null; coverage_zone: string; hours: string | null; modality: string | null; whatsapp: string | null }>(
-      `select id, tier::text as tier, coverage_zone, nullif(btrim(hours), '') as hours,
-              nullif(btrim(modality), '') as modality, nullif(btrim(whatsapp), '') as whatsapp
-         from partners where status = 'active'`,
+    sql<{ id: string; tier: string | null; coverage_zone: string; hours: string | null; modality: string | null; whatsapp: string | null; vehicle_types: Array<string> | null }>(
+      `select p.id, p.tier::text as tier, p.coverage_zone, nullif(btrim(p.hours), '') as hours,
+              nullif(btrim(p.modality), '') as modality, nullif(btrim(p.whatsapp), '') as whatsapp,
+              -- Tipos de vehículo de la solicitud de alta: vacío = sin confirmar.
+              nullif(a.vehicle_types, '{}') as vehicle_types
+         from partners p left join partner_applications a on a.id = p.application_id
+        where p.status = 'active'`,
     ),
     listPartnerProposalUsageMonthly(PROPOSAL_COUNT_START),
   ])
@@ -55,7 +58,38 @@ export async function dispatchPartnerFacts(): Promise<DispatchPartnerFactsResult
       modality: p.modality,
       whatsapp: p.whatsapp,
       usedThisMonth: n,
+      vehicleTypes: p.vehicle_types,
     }
   }
-  return { month, usageAvailable: usage.available, byPartner }
+  const requestVehicle = quoteRequestId ? await requestVehicleForBody(quoteRequestId) : null
+  return { month, usageAvailable: usage.available, byPartner, requestVehicle }
+}
+
+/**
+ * El vehículo de un pedido, para el aviso de tipo: el modelo del PEDIDO (0136),
+ * si no el del vehículo vinculado, y el texto escrito (0160) como etiqueta si no
+ * hay catálogo. Las columnas opcionales se arman según existan.
+ */
+async function requestVehicleForBody(quoteRequestId: string): Promise<{ catalogType: string | null; label: string | null } | null> {
+  const cols = await sqlOne<{ catalog: boolean; description: boolean }>(
+    `select exists (select 1 from information_schema.columns where table_schema = 'public'
+                     and table_name = 'quote_requests' and column_name = 'vehicle_catalog_id') as catalog,
+            exists (select 1 from information_schema.columns where table_schema = 'public'
+                     and table_name = 'quote_requests' and column_name = 'vehicle_description') as description`,
+  )
+  const ownCatalog = cols?.catalog ? `(select c2 from vehicle_catalogs c2 where c2.id = qr.vehicle_catalog_id)` : `null::vehicle_catalogs`
+  const text = cols?.description ? `nullif(btrim(qr.vehicle_description), '')` : `null::text`
+  const row = await sqlOne<{ catalog_type: string | null; label: string | null }>(
+    `select coalesce((${ownCatalog}).vehicle_type::text, vc.vehicle_type::text) as catalog_type,
+            coalesce(nullif(btrim(concat_ws(' ', (${ownCatalog}).brand, (${ownCatalog}).model, (${ownCatalog}).trim)), ''),
+                     nullif(btrim(concat_ws(' ', vc.brand, vc.model, vc.trim)), ''),
+                     ${text}) as label
+       from quote_requests qr
+       left join vehicles v on v.id = qr.vehicle_id
+       left join vehicle_catalog_specs vs on vs.id = v.vehicle_catalog_spec_id
+       left join vehicle_catalogs vc on vc.id = vs.vehicle_catalog_id
+      where qr.id = $1`,
+    [quoteRequestId],
+  )
+  return row ? { catalogType: row.catalog_type, label: row.label } : null
 }

@@ -7,6 +7,7 @@ import { quoteProposalsAvailability } from './quote-proposals.repo'
 import { mapTaskRow, type TaskRow } from './users.repo'
 import { lookupDtc } from './dtc-catalog'
 import { METRICS_TZ, type GrowthUnit } from '~/lib/ops'
+import { ORIGIN_TO_GROUP } from '~/lib/quote-source'
 import {
   AI_SERVICE_LOW_SCORE,
   QUOTE_CAMPAIGN_UNAVAILABLE,
@@ -823,6 +824,7 @@ interface ListRow {
   /** Sólo las trae `listQuoteRequests` (`listExtraColumns`); el detalle las lee aparte. */
   vehicle_text?: string | null
   response_count?: number | string | null
+  source_group?: string | null
   photo_count?: number | string | null
   location_address?: string | null
   location_locality?: string | null
@@ -854,6 +856,7 @@ function mapListRow(r: ListRow): QuoteRequestListItem {
     declaredAmount: toNum(r.declared_amount),
     proposalsCount: toIntOrNull(r.proposals_count),
     responseCount: toIntOrNull(r.response_count),
+    sourceGroup: r.source_group ?? null,
     photoCount: toIntOrNull(r.photo_count),
     vehicleText: r.vehicle_text ?? null,
     locationAddress: r.location_address ?? null,
@@ -980,6 +983,11 @@ export async function listQuoteRequests(
     )
 
   if (!search.quoteShowDuplicates) where.push(NOT_DUPLICATE_PREDICATE)
+  // `source_group` es un alias del SELECT interno: va en el where de afuera.
+  if (search.quoteSources.length > 0) {
+    params.push(search.quoteSources)
+    where.push(`source_group = any($${params.length}::text[])`)
+  }
 
   const { columns: extra, proposalsAvailable } = await listExtraColumns()
 
@@ -1022,10 +1030,42 @@ export async function listQuoteRequests(
  * producción la tabla existe vieja, sin `withdrawn_at`, y un `to_regclass` solo
  * diría "disponible".
  */
+/**
+ * El grupo de «Origen» de un pedido (`~/lib/quote-source`), la ÚNICA
+ * definición: la columna y el filtro de `/leads/pedidos` leen esto. Cargado a
+ * mano → su origen guardado (036/047) por `ORIGIN_TO_GROUP`; si no, el canal, y
+ * en la web la atribución de la landing (`gclid`/`fbclid`/`utm_source`).
+ * Ningún dato se reescribe.
+ */
+function sourceGroupSql(originAvailable: boolean): string {
+  const origin = originAvailable
+    ? `(select o.origin from ops.quote_request_origin o where o.quote_request_id = qr.id)`
+    : `null::text`
+  const cases = Object.entries(ORIGIN_TO_GROUP)
+    .map(([o, g]) => `when '${o}' then '${g}'`)
+    .join(' ')
+  const attr = `qr.raw_submission->'attribution'`
+  return `case
+    when (qr.raw_submission->>'source') = 'admin_manual_entry'
+      then coalesce(case ${origin} ${cases} else null end, case when ${origin} is null then 'sin_dato' else 'otro' end)
+    when qr.channel::text = 'app' then 'app'
+    when qr.channel::text = 'whatsapp' then 'whatsapp_directo'
+    when qr.channel::text = 'web' then
+      case
+        when nullif(${attr}->>'gclid', '') is not null or lower(coalesce(${attr}->>'utm_source', '')) like '%google%' then 'google'
+        when nullif(${attr}->>'fbclid', '') is not null
+          or lower(coalesce(${attr}->>'utm_source', '')) in ('fb', 'ig', 'facebook', 'instagram', 'meta') then 'meta'
+        else 'web_organica'
+      end
+    else 'otro'
+  end`
+}
+
 async function listExtraColumns(): Promise<{ columns: string; proposalsAvailable: boolean }> {
   const [row, proposalsAvailable, textSource] = await Promise.all([
-    sqlOne<{ has_files: boolean }>(
-      `select to_regclass('public.quote_request_files') is not null as has_files`,
+    sqlOne<{ has_files: boolean; has_origin: boolean }>(
+      `select to_regclass('public.quote_request_files') is not null as has_files,
+              to_regclass('ops.quote_request_origin') is not null as has_origin`,
     ),
     quoteProposalsAvailability(),
     vehicleTextSource(),
@@ -1053,7 +1093,8 @@ async function listExtraColumns(): Promise<{ columns: string; proposalsAvailable
   qr.location_address,
   qr.location_locality,
   ${vehicleText} as vehicle_text,
-  ${responseCount} as response_count`,
+  ${responseCount} as response_count,
+  ${sourceGroupSql(row?.has_origin === true)} as source_group`,
   }
 }
 

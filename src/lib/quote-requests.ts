@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { canonicalWhatsAppDigits } from '~/lib/partners'
 import { multiSelectParam } from '~/lib/catalog'
+import { QUOTE_SOURCE_GROUPS } from '~/lib/quote-source'
 import type { GrowthUnit } from '~/lib/ops'
 
 /**
@@ -167,6 +168,12 @@ const labelOf = (labels: Record<string, string>, value: string): string => label
  * resto del dominio; la etiqueta es la del equipo.
  */
 export const QUOTE_REQUEST_ORIGINS = [
+  // Los cuatro primeros, desde la 047 (2026-12-03). En una base sin la 047 el
+  // SP los rechaza con INVALID_ORIGIN y `readableQuoteRequestError` lo dice.
+  'google_ads',
+  'web_organic',
+  'whatsapp_direct',
+  'app',
   'meta_ads',
   'instagram_organic',
   'flyer',
@@ -178,6 +185,10 @@ export const QUOTE_REQUEST_ORIGINS = [
 export type QuoteRequestOrigin = (typeof QUOTE_REQUEST_ORIGINS)[number]
 
 export const QUOTE_REQUEST_ORIGIN_LABELS: Record<QuoteRequestOrigin, string> = {
+  google_ads: 'Google',
+  web_organic: 'Web orgánica',
+  whatsapp_direct: 'WhatsApp directo',
+  app: 'App',
   meta_ads: 'Pauta de Meta',
   instagram_organic: 'Instagram orgánico',
   flyer: 'Flyer',
@@ -370,6 +381,8 @@ export const quoteRequestSearchSchema = z.object({
   q: z.string().trim().max(120).optional(),
   quoteStatus: z.enum(QUOTE_STATUS_FILTERS).catch('open').default('open'),
   quoteChannel: z.enum(QUOTE_CHANNEL_FILTERS).catch('all').default('all'),
+  /** «Origen» derivado (`~/lib/quote-source`). Vacío = sin filtro; O dentro del grupo. */
+  quoteSources: multiSelectParam(z.enum(QUOTE_SOURCE_GROUPS)),
   quoteOutcome: z.enum(QUOTE_OUTCOME_FILTERS).catch('all').default('all'),
   /** Sólo abiertos, sin `contacted_at`, con más de `QUOTE_UNCONTACTED_AFTER_HOURS`. */
   quoteUncontacted: z.coerce.boolean().catch(false).default(false),
@@ -748,6 +761,8 @@ export function readableQuoteRequestDataError(raw: string): string {
   if (raw.includes('PREFERRED_DATE_REQUIRED')) return 'Elegiste «Tiene una fecha»: falta la fecha.'
   if (raw.includes('PREFERRED_DATE_ONLY_WITH_DATE')) return 'La fecha va sólo con «Tiene una fecha».'
   if (raw.includes('INVALID_PREFERRED_DATE')) return 'Esa fecha no es válida.'
+  if (/INVALID_ORIGIN: (google_ads|web_organic|whatsapp_direct|app)/.test(raw))
+    return 'Ese origen necesita la migración 047 en esta base. Elegí otro o esperá al próximo deploy.'
   if (raw.includes('INVALID_TIMING') || raw.includes('INVALID_PARTS_SUPPLY') || raw.includes('INVALID_ORIGIN'))
     return 'Ese valor no existe en la base. Recargá la pantalla.'
   if (raw.includes(QUOTE_CAMPAIGN_UNAVAILABLE))
@@ -935,6 +950,8 @@ export interface QuoteRequestListItem {
    * `null` = esta base no tiene 0120–0122 del backend.
    */
   responseCount: number | null
+  /** «Origen» derivado al leer (`~/lib/quote-source`). `null` = la columna no se leyó. */
+  sourceGroup: string | null
   /** Archivos en `quote_request_files` (fotos de la app o cargadas desde el panel). `null` = esta base no tiene la tabla. */
   photoCount: number | null
   /** Dónde está el auto (`location_address` / `location_locality`). `null` = sin zona. */

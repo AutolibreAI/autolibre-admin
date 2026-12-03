@@ -282,6 +282,34 @@ export function classifyFeeJobs(
 
 // ── Agrupado por proveedor ──────────────────────────────────────────────────
 
+/**
+ * Cuánto lleva usado cada paquete: lo imputado por la regla (guardado o
+ * propuesto) más las imputaciones guardadas de trabajos que ya no son
+ * liquidables (no se deshicieron: siguen ocupando saldo). La usan Paquetes y
+ * «Métricas › Cobro por auto».
+ */
+export function packageUsage(
+  jobs: ReadonlyArray<FeeJob>,
+  packages: PackagesData,
+): Map<string, { persisted: number; provisional: number }> {
+  const usage = new Map<string, { persisted: number; provisional: number }>()
+  for (const j of jobs) {
+    if (!j.packageAllocation) continue
+    const u = usage.get(j.packageAllocation.packageId) ?? { persisted: 0, provisional: 0 }
+    if (j.packageAllocation.persisted) u.persisted += 1
+    else u.provisional += 1
+    usage.set(j.packageAllocation.packageId, u)
+  }
+  const counted = new Set(jobs.filter((j) => j.packageAllocation?.persisted).map((j) => j.quoteRequestId))
+  for (const a of packages.allocations) {
+    if (a.undoneAt !== null || counted.has(a.quoteRequestId)) continue
+    const u = usage.get(a.packageId) ?? { persisted: 0, provisional: 0 }
+    u.persisted += 1
+    usage.set(a.packageId, u)
+  }
+  return usage
+}
+
 export interface FeePartnerGroup {
   partner: FeePartnerFacts
   jobs: Array<FeeJob>
