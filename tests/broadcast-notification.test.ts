@@ -1,7 +1,11 @@
 // node --test tests/   (Node 24 corre TypeScript sin compilar)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { BROADCAST_MAX_RECIPIENTS, broadcastNotificationSchema } from '../src/lib/notifications.ts'
+import {
+  BROADCAST_MAX_RECIPIENTS,
+  broadcastNotificationSchema,
+  classifyBroadcastResponse,
+} from '../src/lib/notifications.ts'
 import { AUDIENCE_RECIPIENT_LIMIT } from '../src/lib/audience.ts'
 
 // ── El tope por envío espeja el DTO del backend asincrónico ────────────────
@@ -43,4 +47,27 @@ test('deduplica ANTES de medir el tope: 10.001 ids con uno repetido entran', () 
 
 test('sigue exigiendo al menos un destinatario', () => {
   assert.equal(broadcastNotificationSchema.safeParse(payload([])).success, false)
+})
+
+// ── Qué quiere decir el status del POST ────────────────────────────────────
+
+test('202 es el contrato del envío asincrónico: aceptado', () => {
+  assert.equal(classifyBroadcastResponse(202), 'accepted')
+})
+
+test('204 del backend sincrónico (todavía en producción) también es aceptado', () => {
+  assert.equal(classifyBroadcastResponse(204), 'accepted')
+})
+
+test('400 es rechazo por validación', () => {
+  assert.equal(classifyBroadcastResponse(400), 'rejected')
+})
+
+test('5xx es "puede haber quedado sin encolar": reintentar el mismo envío', () => {
+  assert.equal(classifyBroadcastResponse(500), 'not_queued')
+  assert.equal(classifyBroadcastResponse(503), 'not_queued')
+})
+
+test('401, 403 y 404 siguen el camino genérico', () => {
+  for (const status of [401, 403, 404]) assert.equal(classifyBroadcastResponse(status), 'other')
 })

@@ -19,6 +19,11 @@ import {
 } from '~/lib/quote-user-flow'
 import { NOTIFICATION_RULE_ERROR } from '~/lib/notification-rules'
 import {
+  BROADCAST_NOT_QUEUED,
+  BROADCAST_REJECTED,
+  classifyBroadcastResponse,
+} from '~/lib/notifications'
+import {
   QUOTE_PLATE_ERROR,
   QUOTE_PLATE_TIMEOUT_MS,
   quotePlateResultSchema,
@@ -675,46 +680,56 @@ export async function adminFileSignedUrl(fileId: string): Promise<{ url: string;
 // ── Notificaciones ad-hoc ────────────────────────────────────────────────────
 
 /**
- * Dar de alta una notificación push para una lista de usuarios elegidos a mano.
+ * Dar de alta una campaña de notificaciones push para una lista de usuarios.
  *
  * ── Por qué HTTP y no un stored procedure de `ops` ──────────────────────────
  *
  * El grep al backend da POSITIVO: `POST /notifications/broadcast` existe, bajo
- * `AdminGuard`, en `notifications/notification/presentation`. Con eso ya
- * alcanza (`ops-write-actions.md`: el SP se gana sólo donde el backend no tiene
+ * `AdminGuard` (desde el envío asincrónico, en
+ * `notifications/broadcast/presentation`). Con eso ya alcanza
+ * (`ops-write-actions.md`: el SP se gana sólo donde el backend no tiene
  * camino). Pero además un `INSERT INTO notifications` desde el panel estaría
  * MAL, no sólo de más:
  *
- *  - **Se saltearía las preferencias.** `CreateNotificationsHandler` filtra a
- *    quien silenció `announcement` en push antes de insertar. Un SP tendría que
- *    reimplementar `findSilenced()`, y el día que el backend cambie esa regla
- *    el panel le mandaría push a quien pidió que no.
+ *  - **Se saltearía las preferencias.** El backend descarta a quien silenció
+ *    `announcement` en push antes de insertar. Un SP tendría que reimplementar
+ *    esa regla, y el día que el backend la cambie el panel le mandaría push a
+ *    quien pidió que no.
  *  - **Se saltearía `Notification.create()`**, que deriva `type` de
  *    `source_type` (`broadcast → announcement`) y trimea título y cuerpo. Una
  *    fila escrita a mano puede ser incoherente de una forma que el cron de
  *    entrega no espera.
  *
- * ── El contrato, y las tres cosas que muerden ───────────────────────────────
+ * ── El contrato (envío asincrónico, rama `feat/notifications-async-broadcast`
+ *    del backend, 2026-12) ──────────────────────────────────────────────────
  *
- *  - **`broadcastId` es la clave de idempotencia y la genera el CLIENTE.** Cada
- *    fila queda con `source_type = 'broadcast'`, `source_id = broadcastId`, y
- *    `idx_notifications_adhoc_source_unique (user_id, source_type, source_id)`
- *    + `ON CONFLICT DO NOTHING` hacen que reenviar el mismo id no duplique. Por
- *    eso NO se genera acá: un id nuevo por request convertiría cada reintento en
- *    un push repetido. Lo genera `BroadcastComposer`, una vez por campaña.
- *  - **Un userId inexistente tira el lote ENTERO con 400** (FK `23503` →
- *    `VALIDATION_ERROR`). Es un solo INSERT: o entran todos los permitidos, o
- *    ninguno. El panel elige los ids de su propio SELECT, así que en la práctica
- *    significa "alguien se borró entre que lo elegiste y apretaste Enviar".
- *  - **Devuelve 204 SIN cuerpo.** No dice cuántas filas creó — los silenciados y
- *    los ya existentes quedan afuera sin error. La cuenta real se lee después de
- *    Postgres por `source_id` (`broadcastResult` en `notifications.repo.ts`).
- *    Leer un JSON de un 204 tira, y ese throw se leería como "no se mandó".
+ *  - **202 SIN cuerpo.** El POST sólo guarda la campaña (`pending`) y la encola
+ *    en BullMQ; un job crea las notificaciones en lotes de 500. Que el POST
+ *    salga bien NO dice que haya filas todavía: el progreso se lee con
+ *    `getBroadcastStatus` (más abajo). Leer un JSON del 202 tira, y ese throw se
+ *    leería como "no se mandó".
+ *  - **`broadcastId` es la clave de idempotencia y la genera el CLIENTE.**
+ *    Reenviar el mismo id devuelve 202 y no duplica: la primera versión gana
+ *    (título, cuerpo y destinatarios), y una campaña todavía abierta se vuelve a
+ *    encolar. Una CERRADA (`completed`/`failed`) no hace nada. Por eso NO se
+ *    genera acá: un id nuevo por request convertiría cada reintento en un push
+ *    repetido. Lo genera `BroadcastComposer`, una vez por campaña.
+ *  - **400 es SÓLO validación** (más de 10.000 ids, uno que no es uuid, lista
+ *    vacía, texto demasiado largo) y no crea nada. Un userId inexistente YA NO
+ *    tira el lote: se saltea al procesar y cae en `skippedCount`.
+ *  - **5xx = la campaña pudo quedar guardada sin encolarse** (Redis caído). El
+ *    arreglo es reenviar EL MISMO POST, que la vuelve a encolar. Por eso tiene
+ *    sentinela propia (`BROADCAST_NOT_QUEUED`) en vez del `BACKEND_ERROR`
+ *    genérico: lo que el operador necesita leer es "reintentá sin cambiar nada".
  *
- * `scheduledAt` se omite cuando no viene: omitido es "ahora", o sea el próximo
- * tick de `notification-delivery.cron` (hasta un minuto). El actor es el token
- * — el backend no guarda quién mandó la campaña, y el panel no lo inventa por
- * payload.
+ * Mientras ese backend no esté desplegado, el de producción contesta 204 (el
+ * alta sincrónica de antes) y su 400 incluye "un destinatario no existe" y "más
+ * de 500". `classifyBroadcastResponse` acepta cualquier 2xx para que el panel
+ * no se rompa en el medio del cambio.
+ *
+ * `scheduledAt` se omite cuando no viene: omitido es "ahora". El actor es el
+ * token — el backend no guarda quién mandó la campaña, y el panel no lo inventa
+ * por payload.
  */
 export async function broadcastNotification(input: {
   broadcastId: string
@@ -741,14 +756,16 @@ export async function broadcastNotification(input: {
     signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
   })
 
-  if (response.status === 400) {
-    // Se separa del `BACKEND_ERROR` genérico porque acá el 400 casi siempre
-    // quiere decir una cosa concreta que el texto crudo del backend no dice.
-    const error = await backendError(response, 'El alta de la notificación')
-    throw new Error(`BROADCAST_REJECTED:${error.message.split(':').slice(2).join(':')}`)
-  }
+  const outcome = classifyBroadcastResponse(response.status)
+  if (outcome === 'accepted') return
 
-  if (!response.ok) throw await backendError(response, 'El alta de la notificación')
+  const error = await backendError(response, 'El alta de la notificación')
+  // `BACKEND_ERROR:<status>:<mensaje>` → el mensaje, que puede traer `:`.
+  const detail = error.message.split(':').slice(2).join(':')
+
+  if (outcome === 'rejected') throw new Error(`${BROADCAST_REJECTED}:${detail}`)
+  if (outcome === 'not_queued') throw new Error(`${BROADCAST_NOT_QUEUED}:${response.status}:${detail}`)
+  throw error
 }
 
 // ── Documentos de conocimiento (RAG) ─────────────────────────────────────────

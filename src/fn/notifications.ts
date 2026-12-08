@@ -1,6 +1,8 @@
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import {
+  BROADCAST_NOT_QUEUED,
+  BROADCAST_REJECTED,
   broadcastNotificationSchema,
   notificationSearchSchema,
   recipientSearchSchema,
@@ -172,12 +174,29 @@ export const getNotificationEffect = createServerFn({ method: 'GET' })
 export function readableBroadcastError(cause: unknown): string {
   const raw = cause instanceof Error ? cause.message : String(cause)
 
-  if (raw.startsWith('BROADCAST_REJECTED:')) {
-    const detail = raw.slice('BROADCAST_REJECTED:'.length).trim()
+  if (raw.startsWith(`${BROADCAST_REJECTED}:`)) {
+    const detail = raw.slice(BROADCAST_REJECTED.length + 1).trim()
+    // Con el backend asincrónico un 400 es SÓLO validación: un destinatario que
+    // ya no existe se saltea al procesar, no tira el envío. Mientras ese backend
+    // no esté desplegado, el de producción todavía rechaza por las dos cosas
+    // viejas, y el mensaje las nombra para no mandar a buscar en el lugar
+    // equivocado.
     return (
-      'El backend rechazó el envío entero (400) y no creó ninguna notificación. ' +
-      'Lo más probable: uno de los destinatarios ya no existe — un solo id ' +
-      'inválido tira el lote completo. Sacalo y volvé a enviar.' +
+      'El backend rechazó el envío (400) y no creó ninguna notificación: algo del ' +
+      'formulario no pasó su validación (destinatarios de más, un id inválido, o ' +
+      'un título o mensaje demasiado largo).' +
+      (detail ? ` Detalle del backend: ${detail}.` : '') +
+      ' Si el backend todavía no tiene el envío asincrónico desplegado, también ' +
+      'rechaza más de 500 destinatarios o un usuario que ya no existe.'
+    )
+  }
+
+  if (raw.startsWith(`${BROADCAST_NOT_QUEUED}:`)) {
+    const [, status, ...rest] = raw.split(':')
+    const detail = rest.join(':').trim()
+    return (
+      `El backend respondió ${status} y puede haber guardado el envío sin ponerlo en ` +
+      'la cola. Reintentá sin cambiar nada: el mismo envío lo vuelve a encolar y no duplica.' +
       (detail ? ` Detalle del backend: ${detail}` : '')
     )
   }

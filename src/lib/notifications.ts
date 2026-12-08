@@ -305,6 +305,31 @@ export const BROADCAST_MAX_RECIPIENTS = 10_000
 export const BROADCAST_TITLE_MAX = 25
 export const BROADCAST_BODY_MAX = 500
 
+/** Sentinela del 400 del envío: validación, no se creó nada. */
+export const BROADCAST_REJECTED = 'BROADCAST_REJECTED'
+/** Sentinela del 5xx del envío: la campaña pudo quedar guardada sin encolarse. */
+export const BROADCAST_NOT_QUEUED = 'BROADCAST_NOT_QUEUED'
+
+export type BroadcastSendOutcome = 'accepted' | 'rejected' | 'not_queued' | 'other'
+
+/**
+ * Qué quiere decir el status del `POST /notifications/broadcast`.
+ *
+ * - **2xx → aceptado.** El contrato es 202 (encolado); se acepta también el 204
+ *   del backend sincrónico que sigue en producción hasta que se despliegue el
+ *   asincrónico, para que el panel no se rompa en el medio del cambio.
+ * - **400 → rechazado por validación**: no se creó nada.
+ * - **5xx → no encolado**: la campaña puede haber quedado guardada; reenviar el
+ *   MISMO POST la vuelve a encolar sin duplicar.
+ * - El resto (401, 403, 404…) sigue el camino genérico de `backendError`.
+ */
+export function classifyBroadcastResponse(status: number): BroadcastSendOutcome {
+  if (status >= 200 && status < 300) return 'accepted'
+  if (status === 400) return 'rejected'
+  if (status >= 500) return 'not_queued'
+  return 'other'
+}
+
 /** Debajo de esto el buscador de destinatarios ni pregunta: `ilike '%a%'` es el padrón. */
 export const RECIPIENT_SEARCH_MIN_CHARS = 2
 
