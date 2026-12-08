@@ -21,7 +21,12 @@ import { NOTIFICATION_RULE_ERROR } from '~/lib/notification-rules'
 import {
   BROADCAST_NOT_QUEUED,
   BROADCAST_REJECTED,
+  BROADCAST_STATUS_BAD_RESPONSE,
+  BROADCAST_STATUS_NOT_FOUND,
+  BROADCAST_STATUS_UNAVAILABLE,
+  broadcastStatusSchema,
   classifyBroadcastResponse,
+  type BroadcastStatus,
 } from '~/lib/notifications'
 import {
   QUOTE_PLATE_ERROR,
@@ -766,6 +771,68 @@ export async function broadcastNotification(input: {
   if (outcome === 'rejected') throw new Error(`${BROADCAST_REJECTED}:${detail}`)
   if (outcome === 'not_queued') throw new Error(`${BROADCAST_NOT_QUEUED}:${response.status}:${detail}`)
   throw error
+}
+
+/**
+ * El progreso de una campaña: `GET /notifications/broadcast/:broadcastId`
+ * (`AdminGuard`), del backend asincrónico.
+ *
+ * Reemplaza a la cuenta que se leía de Postgres por `source_id` después del 204
+ * viejo: con el envío asincrónico, justo después del 202 todavía no hay filas,
+ * y contar `notifications` diría "0 creadas" de una campaña que está andando.
+ * El backend sí sabe en qué está (`pending` / `processing` / `completed` /
+ * `failed`) y cuántos creó y salteó.
+ *
+ * El 404 tiene dos lecturas, y se separan como en `quoteLocation`:
+ *  - «Cannot GET …» → la ruta no existe: el backend desplegado todavía es el
+ *    sincrónico (`BROADCAST_STATUS_UNAVAILABLE`).
+ *  - cualquier otro → el backend no conoce ese id (`BROADCAST_STATUS_NOT_FOUND`).
+ *    No debería pasar después de un 202: la campaña se guarda ANTES de encolar.
+ *
+ * `cache: 'no-store'` porque se consulta en un loop y cada respuesta tiene que
+ * ser la de ese momento.
+ */
+export async function getBroadcastStatus(
+  broadcastId: string,
+  opts: { signal?: AbortSignal } = {},
+): Promise<BroadcastStatus> {
+  const token = await bearerToken()
+
+  const base = baseUrl()
+  const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
+  let response: Response
+  try {
+    response = await fetch(`${base}/notifications/broadcast/${broadcastId}`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${token}` },
+      cache: 'no-store',
+      signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+    })
+  } catch (cause) {
+    if (cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError')) throw cause
+    throw new Error(`BACKEND_UNREACHABLE:${base}`)
+  }
+
+  if (response.status === 404) {
+    const error = await backendError(response, 'El estado del envío')
+    const message = error.message.split(':').slice(2).join(':')
+    throw new Error(/^Cannot GET\b/.test(message) ? BROADCAST_STATUS_UNAVAILABLE : BROADCAST_STATUS_NOT_FOUND)
+  }
+
+  if (!response.ok) throw await backendError(response, 'El estado del envío')
+
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    throw new Error(BROADCAST_STATUS_BAD_RESPONSE)
+  }
+
+  const parsed = broadcastStatusSchema.safeParse(body)
+  if (!parsed.success || parsed.data.broadcastId !== broadcastId) {
+    throw new Error(BROADCAST_STATUS_BAD_RESPONSE)
+  }
+  return parsed.data
 }
 
 // ── Documentos de conocimiento (RAG) ─────────────────────────────────────────

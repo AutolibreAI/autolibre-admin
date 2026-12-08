@@ -3,7 +3,6 @@ import '@tanstack/react-start/server-only'
 import { sql } from './db'
 import { NOTIFICATION_DELAYED_AFTER_MIN } from '~/lib/notifications'
 import type {
-  BroadcastResult,
   NotificationFacets,
   NotificationListItem,
   NotificationRecipient,
@@ -30,9 +29,10 @@ import type {
  * HTTP a `POST /notifications/broadcast` (`broadcastNotification` en
  * `backend.ts`), que aplica las preferencias del usuario y las invariantes de
  * `Notification.create()`. Un `INSERT` en este archivo se las saltearía. Lo que
- * sí vive acá es la lectura de vuelta (`broadcastResult`) y el buscador de
- * destinatarios, los dos de solo lectura. Si aparece un `UPDATE`/`INSERT` acá,
- * está mal.
+ * sí vive acá es el buscador de destinatarios, de solo lectura. El progreso de
+ * un envío ya no se lee de acá: con el backend asincrónico lo informa
+ * `GET /notifications/broadcast/:id` (`getBroadcastStatus` en `backend.ts`).
+ * Si aparece un `UPDATE`/`INSERT` acá, está mal.
  */
 
 // ── Conversión ───────────────────────────────────────────────────────────────
@@ -358,43 +358,4 @@ export async function searchRecipients(
     name: r.name,
     pushTokens: toInt(r.push_tokens),
   }))
-}
-
-/**
- * Qué creó de verdad una campaña, preguntándole a Postgres.
- *
- * Hace falta porque `POST /notifications/broadcast` devuelve 204 SIN cuerpo: no
- * dice cuántas filas dio de alta. Y el número puede ser menor que los elegidos
- * sin que nada haya fallado — quien silenció `announcement` queda afuera, y un
- * reenvío del mismo `broadcastId` choca `idx_notifications_adhoc_source_unique`
- * y no crea nada nuevo.
- *
- * El estado usa `DERIVED_STATE` tal cual, con el MISMO `$1`: si esta cuenta y el
- * listado filtrado por `notificationBroadcastId` dijeran estados distintos para
- * las mismas filas, una de las dos pantallas mentiría.
- */
-export async function broadcastResult(
-  broadcastId: string,
-  opts: { signal?: AbortSignal } = {},
-): Promise<BroadcastResult> {
-  void opts.signal
-
-  const rows = await sql<{ state: NotificationState; count: number | string }>(
-    `
-    select (${DERIVED_STATE}) as state, count(*)::int as count
-    from notifications n
-    where n.source_type = 'broadcast' and n.source_id = $2
-    group by 1
-    order by 2 desc
-    `,
-    [NOTIFICATION_DELAYED_AFTER_MIN, broadcastId],
-  )
-
-  const byState = rows.map((r) => ({ state: r.state, count: toInt(r.count) }))
-
-  return {
-    broadcastId,
-    created: byState.reduce((total, s) => total + s.count, 0),
-    byState,
-  }
 }

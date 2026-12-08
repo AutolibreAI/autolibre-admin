@@ -402,10 +402,106 @@ export interface NotificationRecipient {
   pushTokens: number
 }
 
-/** Lo que Postgres dice que quedó de una campaña, leído por `source_id`. */
-export interface BroadcastResult {
-  broadcastId: string
-  /** Filas creadas. Menos que los elegidos = silenciados o ya existentes. */
-  created: number
-  byState: Array<{ state: NotificationState; count: number }>
+// ── Progreso de un envío (`GET /notifications/broadcast/:broadcastId`) ───────
+
+/**
+ * El ciclo de vida de una campaña en el backend asincrónico:
+ * `pending` (encolada) → `processing` → `completed` | `failed`.
+ *
+ * Refleja la CREACIÓN de las notificaciones, no la entrega: `completed` quiere
+ * decir que las filas existen, y después el cron de entrega las manda a su
+ * ritmo (`BROADCAST_DELIVERY_PER_MINUTE`).
+ */
+export const BROADCAST_STATUSES = ['pending', 'processing', 'completed', 'failed'] as const
+export type BroadcastStatusValue = (typeof BROADCAST_STATUSES)[number]
+
+const count = z.number().int().nonnegative()
+
+/**
+ * La respuesta del GET, validada: si el backend cambia la forma, el panel dice
+ * "respuesta inesperada" en vez de pintar `NaN creadas`. El `status` es un enum
+ * CERRADO a propósito: un valor nuevo no se puede mostrar honestamente sin
+ * saber si es terminal, y adivinarlo dejaría la UI consultando para siempre o
+ * cortando antes de tiempo.
+ */
+export const broadcastStatusSchema = z.object({
+  broadcastId: z.string(),
+  status: z.enum(BROADCAST_STATUSES),
+  /** Destinatarios distintos que pidió la campaña. */
+  requestedCount: count,
+  createdCount: count,
+  /**
+   * Salteados: usuario inexistente, quien silenció los anuncios, o quien ya
+   * tenía la notificación de esta campaña. El backend NO distingue cuál.
+   */
+  skippedCount: count,
+  /** Cuándo se cerró (`completed` o `failed`); null mientras sigue abierta. */
+  completedAt: z.string().nullable(),
+})
+
+export type BroadcastStatus = z.infer<typeof broadcastStatusSchema>
+
+/** El backend no tiene el GET (404 «Cannot GET»): todavía no se desplegó el envío asincrónico. */
+export const BROADCAST_STATUS_UNAVAILABLE = 'BROADCAST_STATUS_UNAVAILABLE'
+/** 404 del GET con la ruta existente: el backend no conoce ese `broadcastId`. */
+export const BROADCAST_STATUS_NOT_FOUND = 'BROADCAST_STATUS_NOT_FOUND'
+/** El GET contestó 200 con una forma que no es la del contrato. */
+export const BROADCAST_STATUS_BAD_RESPONSE = 'BROADCAST_STATUS_BAD_RESPONSE'
+
+/** Errores del GET que no se curan consultando de nuevo: cortan el sondeo. */
+export function isFinalBroadcastStatusError(message: string): boolean {
+  return (
+    message === BROADCAST_STATUS_UNAVAILABLE ||
+    message === BROADCAST_STATUS_NOT_FOUND ||
+    message === BROADCAST_STATUS_BAD_RESPONSE
+  )
+}
+
+/** `completed` y `failed` son cerrados: reenviar el mismo id no los mueve. */
+export function isBroadcastSettled(status: BroadcastStatus): boolean {
+  return status.status === 'completed' || status.status === 'failed'
+}
+
+/** Mientras avanza, creadas + salteadas es lo procesado hasta ahora. */
+export function broadcastProcessed(status: BroadcastStatus): number {
+  return status.createdCount + status.skippedCount
+}
+
+/**
+ * Cada cuánto se consulta el progreso, según cuánto hace que se empezó.
+ *
+ * - **Cada 2 s el primer minuto.** El job crea en lotes de 500, así que una
+ *   campaña de 10.000 son 20 lotes de un INSERT cada uno: lo normal es que
+ *   cierre en segundos, y el operador está mirando la pantalla esperando eso.
+ * - **Cada 10 s hasta los 5 minutos.** Si algo falla, la cola reintenta con
+ *   backoff exponencial desde 10 s, 5 intentos (~5 minutos en total). Ahí ya no
+ *   hay progreso que mostrar segundo a segundo.
+ * - **Después, `null`: se deja de consultar** y la UI ofrece «Consultar de
+ *   nuevo». Pasados los reintentos el backend ya cerró la campaña `failed`, así
+ *   que seguir sondeando sólo serviría para un caso que no debería existir.
+ *
+ * Cada consulta es la lectura de UNA fila por id en el backend: el costo de
+ * sondear es despreciable al lado de la espera del operador.
+ */
+export const BROADCAST_POLL_FAST_MS = 2_000
+export const BROADCAST_POLL_FAST_WINDOW_MS = 60_000
+export const BROADCAST_POLL_SLOW_MS = 10_000
+export const BROADCAST_POLL_MAX_MS = 5 * 60_000
+
+export function broadcastPollDelay(elapsedMs: number): number | null {
+  if (elapsedMs < BROADCAST_POLL_FAST_WINDOW_MS) return BROADCAST_POLL_FAST_MS
+  if (elapsedMs < BROADCAST_POLL_MAX_MS) return BROADCAST_POLL_SLOW_MS
+  return null
+}
+
+/**
+ * El ritmo de ENTREGA, que no es el de creación: el cron de entrega del backend
+ * manda hasta ~500 push por minuto. Una campaña de 2.000 tarda unos 4 minutos
+ * en salir entera aunque el estado ya diga `completed`.
+ */
+export const BROADCAST_DELIVERY_PER_MINUTE = 500
+
+/** Minutos que tarda en salir lo creado, redondeado para arriba (0 si no hay nada). */
+export function broadcastDeliveryMinutes(created: number): number {
+  return created <= 0 ? 0 : Math.ceil(created / BROADCAST_DELIVERY_PER_MINUTE)
 }

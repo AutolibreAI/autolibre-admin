@@ -3,6 +3,9 @@ import { z } from 'zod'
 import {
   BROADCAST_NOT_QUEUED,
   BROADCAST_REJECTED,
+  BROADCAST_STATUS_BAD_RESPONSE,
+  BROADCAST_STATUS_NOT_FOUND,
+  BROADCAST_STATUS_UNAVAILABLE,
   broadcastNotificationSchema,
   notificationSearchSchema,
   recipientSearchSchema,
@@ -10,7 +13,6 @@ import {
 import { audienceSchema } from '~/lib/audience'
 import { campaignSearchSchema } from '~/lib/campaigns'
 import {
-  broadcastResult,
   listNotificationFacets,
   listNotifications,
   searchRecipients,
@@ -19,11 +21,11 @@ import { previewAudience } from '~/server/audience.repo'
 import { findCampaign, listCampaigns, notificationEffect } from '~/server/campaigns.repo'
 import { notificationEffectInputSchema } from '~/lib/notification-effect'
 import type { NotificationEffect } from '~/lib/notification-effect'
-import { broadcastNotification } from '~/server/backend'
+import { broadcastNotification, getBroadcastStatus } from '~/server/backend'
 import { requestSignal } from '~/server/request'
 import { adminMiddleware } from './middleware'
 import type {
-  BroadcastResult,
+  BroadcastStatus,
   NotificationFacets,
   NotificationListItem,
   NotificationRecipient,
@@ -85,14 +87,20 @@ export const sendBroadcastNotification = createServerFn({ method: 'POST' })
   })
 
 /**
- * Lo que quedó en `notifications` para un `broadcastId`. Es la cuenta que el 204
- * del backend no da.
+ * En qué está una campaña: el `GET /notifications/broadcast/:broadcastId` del
+ * backend (`getBroadcastStatus` en `~/server/backend`). El compositor lo consulta
+ * después del 202 hasta que la campaña se cierra (`broadcastPollDelay` en
+ * `~/lib/notifications`).
+ *
+ * Va por HTTP y no contando `notifications` en Postgres: con el envío
+ * asincrónico, justo después del 202 todavía no hay filas, y sólo el backend
+ * sabe si está en cola, creando, terminó o falló — y cuántos salteó.
  */
-export const getBroadcastResult = createServerFn({ method: 'GET' })
+export const getBroadcastProgress = createServerFn({ method: 'GET' })
   .middleware([adminMiddleware])
   .validator(z.object({ broadcastId: z.uuid() }))
-  .handler(async ({ data }): Promise<BroadcastResult> =>
-    broadcastResult(data.broadcastId, { signal: requestSignal() }),
+  .handler(async ({ data }): Promise<BroadcastStatus> =>
+    getBroadcastStatus(data.broadcastId, { signal: requestSignal() }),
   )
 
 // ── Audiencias ───────────────────────────────────────────────────────────────
@@ -200,6 +208,15 @@ export function readableBroadcastError(cause: unknown): string {
       (detail ? ` Detalle del backend: ${detail}` : '')
     )
   }
+
+  if (raw === BROADCAST_STATUS_UNAVAILABLE)
+    return 'El backend al que apunta el panel todavía no informa el progreso de un envío (no tiene desplegado el envío asincrónico). El envío sí fue aceptado: lo creado se ve en el detalle del envío.'
+  if (raw === BROADCAST_STATUS_NOT_FOUND)
+    return 'El backend no conoce este envío. Si recién lo mandaste, el panel y el backend pueden estar apuntando a bases distintas.'
+  if (raw === BROADCAST_STATUS_BAD_RESPONSE)
+    return 'El backend contestó el progreso del envío con una forma que el panel no reconoce. El envío sí fue aceptado: mirá el detalle del envío.'
+  if (raw.startsWith('BACKEND_UNREACHABLE:'))
+    return `El panel no pudo conectarse con el backend (${raw.slice('BACKEND_UNREACHABLE:'.length)}). Fijate que esté arriba y que AUTOLIBRE_BACKEND_URL apunte bien.`
 
   if (raw === 'BACKEND_UNAUTHENTICATED')
     return 'El backend no aceptó tu sesión. Cerrá sesión, volvé a entrar y reintentá: el mismo envío no duplica.'

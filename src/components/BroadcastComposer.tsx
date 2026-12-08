@@ -7,16 +7,21 @@ import { Link, useRouter } from '@tanstack/react-router'
 import { BellPlus, Plus, Send, X } from 'lucide-react'
 import {
   BROADCAST_BODY_MAX,
+  BROADCAST_DELIVERY_PER_MINUTE,
   BROADCAST_MAX_RECIPIENTS,
   BROADCAST_TITLE_MAX,
-  NOTIFICATION_STATE_LABELS,
   RECIPIENT_SEARCH_MIN_CHARS,
-  type BroadcastResult,
+  broadcastDeliveryMinutes,
+  broadcastPollDelay,
+  broadcastProcessed,
+  isBroadcastSettled,
+  isFinalBroadcastStatusError,
+  type BroadcastStatus,
   type NotificationRecipient,
 } from '~/lib/notifications'
 import { describeAudience, type AudienceCondition, type AudiencePreview } from '~/lib/audience'
 import {
-  getBroadcastResult,
+  getBroadcastProgress,
   readableBroadcastError,
   searchNotificationRecipients,
   sendBroadcastNotification,
@@ -102,8 +107,6 @@ export function BroadcastComposer({
   presetRecipient?: NotificationRecipient
   trigger?: ReactNode
 } = {}) {
-  const router = useRouter()
-
   const [open, setOpen] = useState(false)
   const [broadcastId, setBroadcastId] = useState<string | null>(null)
 
@@ -246,29 +249,24 @@ export function BroadcastComposer({
       }
 
       /**
-       * El 204 no dice cuántas se crearon, así que se le pregunta a Postgres.
-       * Si ESTA lectura falla, el envío igual salió — se informa aparte, sin
-       * tratarlo como un error del envío (que invitaría a reenviar).
+       * El 202 sólo dice que la campaña quedó en cola: cuántas se crean lo
+       * informa el backend mientras la procesa. Eso lo consulta `SentResult`
+       * (`useBroadcastProgress`), no este handler — así el formulario queda
+       * libre para la próxima campaña mientras ésta avanza.
        */
-      let summary: BroadcastResult | null = null
-      let readError: string | null = null
-      try {
-        summary = await getBroadcastResult({ data: { broadcastId: id } })
-      } catch (cause) {
-        readError = readableBroadcastError(cause)
-      }
 
       // El envío salió: recién ahí el objetivo queda atado a SU broadcastId (ops, 040).
-      // Si no se pudo guardar, el envío igual salió: se avisa en `readError`.
+      // Si no se pudo guardar, el envío igual salió: se avisa aparte.
+      let targetError: string | null = null
       if (target) {
         try {
           await setNotificationTargetFn({ data: { kind: 'envio', refId: id, action: target } })
         } catch {
-          readError = (readError ? `${readError} ` : '') + 'No se pudo guardar el objetivo: cargalo en «Efecto».'
+          targetError = 'No se pudo guardar el objetivo: cargalo en «Efecto».'
         }
       }
 
-      setResult({ broadcastId: id, selected, scheduledAt: scheduledAt ?? null, summary, readError })
+      setResult({ broadcastId: id, selected, scheduledAt: scheduledAt ?? null, targetError })
 
       // Campaña nueva: borrador limpio e id nuevo.
       clearRecipients()
@@ -279,8 +277,8 @@ export function BroadcastComposer({
       setAttempted(false)
       setBroadcastId(crypto.randomUUID())
 
-      // Lo que quedó lo sabe Postgres: recargar el listado es preguntar.
-      void router.invalidate()
+      // El listado se vuelve a pedir cuando la campaña se cierra (`SentResult`):
+      // recién ahí están todas sus filas.
     } finally {
       inFlight.current = false
       setBusy(false)
@@ -317,7 +315,7 @@ export function BroadcastComposer({
 
           <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-5">
             {result ? (
-              <SentResult result={result} onNavigate={() => setOpen(false)} onDismiss={() => setResult(null)} />
+              <SentResult key={result.broadcastId} result={result} onNavigate={() => setOpen(false)} onDismiss={() => setResult(null)} />
             ) : null}
 
             <section className="space-y-2">
@@ -592,16 +590,92 @@ interface SentSummary {
   broadcastId: string
   selected: number
   scheduledAt: string | null
-  summary: BroadcastResult | null
-  readError: string | null
+  /** El objetivo (ops, 040) no se pudo guardar. El envío igual salió. */
+  targetError: string | null
 }
 
 /**
- * El resultado de un envío exitoso.
+ * Consulta el progreso de una campaña hasta que se cierra.
  *
- * "N creadas de M" y no "enviada a M": el 204 sólo dice que el backend dio de
- * alta lo que correspondía. Quien silenció los anuncios no tiene fila, y la
- * entrega recién pasa en el próximo tick del cron.
+ * El ritmo lo decide `broadcastPollDelay` (2 s el primer minuto, 10 s hasta
+ * los 5, después se deja de consultar y se ofrece «Consultar de nuevo»). Corre
+ * mientras `SentResult` está montado: cerrar el panel o descartar el resultado
+ * corta el sondeo — la campaña sigue en el backend, y su detalle está en
+ * `/notificaciones/envios/:id`.
+ *
+ * Un error de lectura NO corta el sondeo (un blip de red se cura solo), salvo
+ * los que no se curan consultando: backend sin el endpoint, id desconocido o
+ * respuesta con otra forma (`isFinalBroadcastStatusError`).
+ *
+ * Al cerrarse la campaña se invalida el router: recién ahí están todas sus
+ * filas en el historial de `/notificaciones`.
+ */
+function useBroadcastProgress(broadcastId: string) {
+  const router = useRouter()
+  const [status, setStatus] = useState<BroadcastStatus | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  /** Se dejó de consultar sin que la campaña se cerrara. */
+  const [stalled, setStalled] = useState(false)
+  /** Subirlo reinicia el sondeo desde cero («Consultar de nuevo»). */
+  const [round, setRound] = useState(0)
+
+  useEffect(() => {
+    let cancelled = false
+    let timer: number | undefined
+    const startedAt = Date.now()
+    setStalled(false)
+
+    async function tick() {
+      try {
+        const next = await getBroadcastProgress({ data: { broadcastId } })
+        if (cancelled) return
+        setStatus(next)
+        setError(null)
+        if (isBroadcastSettled(next)) {
+          void router.invalidate()
+          return
+        }
+      } catch (cause) {
+        if (cancelled) return
+        setError(readableBroadcastError(cause))
+        if (cause instanceof Error && isFinalBroadcastStatusError(cause.message)) return
+      }
+
+      const delay = broadcastPollDelay(Date.now() - startedAt)
+      if (delay === null) {
+        setStalled(true)
+        return
+      }
+      timer = window.setTimeout(() => void tick(), delay)
+    }
+
+    void tick()
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [broadcastId, round, router])
+
+  return { status, error, stalled, retry: () => setRound((r) => r + 1) }
+}
+
+const plural = (n: number, one: string, many: string) => `${formatInt(n)} ${n === 1 ? one : many}`
+
+/**
+ * El resultado de un envío aceptado, con su progreso.
+ *
+ * El 202 sólo dice que la campaña quedó en cola. Lo que se muestra sale del
+ * `GET /notifications/broadcast/:id`:
+ *
+ *  - `pending` / `processing` → «en proceso», con lo procesado hasta ahora.
+ *  - `completed` → creadas y salteadas. Salteadas junta tres cosas que el
+ *    backend no distingue (usuario inexistente, anuncios silenciados, ya la
+ *    tenía) y se dice así, sin adivinar cuál.
+ *  - `failed` → como error, con lo que llegó a crear: la campaña quedó cerrada
+ *    y reenviarla no hace nada.
+ *
+ * `completed` es la CREACIÓN, no la entrega: el cron manda ~500 por minuto, y
+ * se avisa cuánto tarda cuando son más de 500.
  */
 function SentResult({
   result,
@@ -612,16 +686,44 @@ function SentResult({
   onNavigate: () => void
   onDismiss: () => void
 }) {
-  const { summary } = result
-  const missing = summary ? result.selected - summary.created : 0
+  const { status, error, stalled, retry } = useBroadcastProgress(result.broadcastId)
+
+  const requested = status?.requestedCount ?? result.selected
+  const failed = status?.status === 'failed'
+  const completed = status?.status === 'completed'
+  const deliveryMinutes = completed ? broadcastDeliveryMinutes(status.createdCount) : 0
+
+  const headline =
+    status === null
+      ? `Envío aceptado para ${plural(requested, 'destinatario', 'destinatarios')}.${error ? '' : ' Consultando el progreso…'}`
+      : status.status === 'pending'
+        ? `En proceso: el envío a ${plural(requested, 'destinatario', 'destinatarios')} está en cola.`
+        : status.status === 'processing'
+          ? `En proceso: ${formatInt(broadcastProcessed(status))} de ${formatInt(requested)} procesados (${plural(status.createdCount, 'creada', 'creadas')}).`
+          : completed
+            ? `${plural(status.createdCount, 'notificación creada', 'notificaciones creadas')} de ${plural(requested, 'destinatario', 'destinatarios')}.`
+            : `El envío falló en el backend: creó ${formatInt(status.createdCount)} de ${formatInt(requested)} antes de cortarse.`
 
   return (
-    <div className="rounded-md border border-status-green/20 bg-status-green-bg p-3 text-xs leading-relaxed">
+    <div
+      className={cn(
+        'rounded-md border p-3 text-xs leading-relaxed',
+        failed
+          ? 'border-destructive/30 bg-status-red-bg'
+          : completed
+            ? 'border-status-green/20 bg-status-green-bg'
+            : 'border-border bg-card',
+      )}
+    >
       <div className="flex items-start gap-2">
-        <p className="font-medium text-status-green">
-          {summary
-            ? `${formatInt(summary.created)} notificaci${summary.created === 1 ? 'ón creada' : 'ones creadas'} de ${formatInt(result.selected)} destinatario${result.selected === 1 ? '' : 's'}.`
-            : `Envío aceptado por el backend para ${formatInt(result.selected)} destinatario${result.selected === 1 ? '' : 's'}.`}
+        <p
+          role={failed ? 'alert' : 'status'}
+          className={cn(
+            'font-medium',
+            failed ? 'text-destructive' : completed ? 'text-status-green' : 'text-foreground',
+          )}
+        >
+          {headline}
         </p>
         <button
           type="button"
@@ -634,32 +736,48 @@ function SentResult({
       </div>
 
       <div className="mt-1.5 space-y-1.5 text-muted-foreground">
-        {summary && summary.byState.length > 0 ? (
+        {status && status.skippedCount > 0 ? (
           <p>
-            {summary.byState
-              .map((s) => `${formatInt(s.count)} ${NOTIFICATION_STATE_LABELS[s.state].toLowerCase()}`)
-              .join(' · ')}
+            {plural(status.skippedCount, 'salteado', 'salteados')}: usuarios que ya no existen, que
+            silenciaron los anuncios en la app o que ya tenían esta notificación. El backend no
+            distingue cuál de las tres.
           </p>
         ) : null}
 
-        {missing > 0 ? (
+        {failed ? (
           <p>
-            {formatInt(missing)} no tiene{missing === 1 ? '' : 'n'} fila: lo más probable es que
-            haya{missing === 1 ? '' : 'n'} silenciado los anuncios en la app. El backend los saltea
-            sin error.
+            La campaña quedó cerrada: reenviarla no hace nada, y un envío nuevo le repetiría el push
+            a quienes ya lo recibieron. Mirá en el detalle a quiénes les llegó antes de decidir.
           </p>
         ) : null}
 
-        {result.readError ? (
-          <p>No se pudo leer cuántas quedaron creadas ({result.readError}). El envío sí salió.</p>
+        {error ? <p>No se pudo leer el progreso: {error}</p> : null}
+
+        {stalled ? (
+          <p>
+            Sigue abierto después de 5 minutos; el backend reintenta solo.{' '}
+            <button
+              type="button"
+              onClick={retry}
+              className="rounded font-medium text-foreground underline decoration-dotted outline-none hover:text-brand focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            >
+              Consultar de nuevo
+            </button>
+          </p>
         ) : null}
 
-        <p>
-          {result.scheduledAt
-            ? `Programado para ${formatDateTime(result.scheduledAt)} (UTC).`
-            : 'Sale en el próximo minuto, cuando corra el cron de entrega.'}{' '}
-          Quien no tenga dispositivo queda en «Sin token».
-        </p>
+        {result.targetError ? <p>{result.targetError}</p> : null}
+
+        {!failed ? (
+          <p>
+            {result.scheduledAt
+              ? `Programado para ${formatDateTime(result.scheduledAt)} (UTC).`
+              : deliveryMinutes > 1
+                ? `La entrega va a ~${formatInt(BROADCAST_DELIVERY_PER_MINUTE)} push por minuto: éstas terminan de salir en unos ${formatInt(deliveryMinutes)} minutos.`
+                : 'Sale en el próximo minuto, cuando corra el cron de entrega.'}{' '}
+            Quien no tenga dispositivo queda en «Sin token».
+          </p>
+        ) : null}
 
         {/* Al detalle del envío, no al listado filtrado: ahí está el estado de
             cada fila Y lo que hizo cada persona después. El listado filtrado
