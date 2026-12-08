@@ -288,11 +288,15 @@ export interface NotificationFacets {
  * para avisar ANTES de mandar. Si el backend los cambia y acá no, el síntoma es
  * un 400 legible, no un dato roto: el que decide sigue siendo el backend.
  *
- * El de 500 no es configurable del otro lado a propósito — el alta es un INSERT
- * sincrónico dentro del request. Una campaña más grande es otra feature (un job
- * de background), no un número más alto acá.
+ * El de destinatarios era 500 mientras el alta fue un INSERT sincrónico dentro
+ * del request. Desde la rama `feat/notifications-async-broadcast` del backend
+ * (2026-12, sin desplegar al escribir esto) el POST sólo guarda la campaña y la
+ * encola: un job de BullMQ crea las notificaciones en lotes de 500, y el DTO
+ * acepta hasta 10.000. Más que eso sigue siendo un 400 del backend, no un número
+ * para subir acá: el payload ya son ~390 KB de uuids, y con más se acerca al
+ * techo de 4.5 MB de Vercel para el cuerpo de un server function.
  */
-export const BROADCAST_MAX_RECIPIENTS = 500
+export const BROADCAST_MAX_RECIPIENTS = 10_000
 /**
  * Decisión de producto del panel (2026-10-27), más corta que los 100 del DTO
  * del backend: el título de un push se corta en la pantalla bloqueada. Es un

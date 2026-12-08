@@ -38,12 +38,21 @@ import { cn } from '~/lib/utils'
 /**
  * Cuántos chips de destinatario se muestran antes de plegar la lista.
  *
- * Un envío por condición puede traer 500: pintarlos todos hace que el título y
+ * Un envío por condición puede traer miles: pintarlos todos hace que el título y
  * el mensaje —que es lo que hay que revisar antes de mandar— queden abajo de
  * una pared de chips. Doce entran en dos renglones y alcanzan para reconocer
  * que la lista es la que se pidió.
  */
 const CHIP_PREVIEW_COUNT = 12
+
+/**
+ * Cuántos chips se pintan con la lista DESPLEGADA. El tope por envío es 10.000
+ * desde que el backend procesa la campaña en background, y 10.000 chips con su
+ * botón cada uno traban el panel (y nadie los lee). Pasado este número se dice
+ * cuántos faltan: sacar a alguien puntual de una lista así es achicar la
+ * condición, no buscarlo a ojo.
+ */
+const CHIP_EXPANDED_MAX = 200
 
 /**
  * Mandar una notificación push a usuarios elegidos a mano.
@@ -112,7 +121,7 @@ export function BroadcastComposer({
    * `ops`, que es una decisión aparte. → `~/lib/campaigns`
    */
   const [audienceNote, setAudienceNote] = useState<string | null>(null)
-  /** Con 300 chips en pantalla no se lee nada; se muestran los primeros. */
+  /** Con cientos de chips en pantalla no se lee nada; se muestran los primeros. */
   const [showAllRecipients, setShowAllRecipients] = useState(false)
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
@@ -188,7 +197,7 @@ export function BroadcastComposer({
    * sería un `OR` encubierto, que es justo lo que el armador no ofrece. Si hacen
    * falta dos grupos, son dos envíos.
    *
-   * El `slice` es una red: el repo ya corta en 500, pero el tope que manda es el
+   * El `slice` es una red: el repo ya corta en `AUDIENCE_RECIPIENT_LIMIT`, pero el tope que manda es el
    * del backend y tiene que aplicarse acá también — si los dos números alguna vez
    * divergen, lo que no puede pasar es mandar un lote que el backend rechaza
    * entero.
@@ -360,8 +369,9 @@ export function BroadcastComposer({
                   ) : null}
 
                   <ul className="flex flex-wrap gap-1.5">
-                    {(showAllRecipients ? recipients : recipients.slice(0, CHIP_PREVIEW_COUNT)).map(
-                      (r) => (
+                    {recipients
+                      .slice(0, showAllRecipients ? CHIP_EXPANDED_MAX : CHIP_PREVIEW_COUNT)
+                      .map((r) => (
                         <li key={r.id}>
                           <RecipientChip
                             recipient={r}
@@ -369,9 +379,15 @@ export function BroadcastComposer({
                             onRemove={() => removeRecipient(r.id)}
                           />
                         </li>
-                      ),
-                    )}
+                      ))}
                   </ul>
+
+                  {showAllRecipients && recipients.length > CHIP_EXPANDED_MAX ? (
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      Y {formatInt(recipients.length - CHIP_EXPANDED_MAX)} más que no se muestran: con
+                      listas de miles el panel se traba. Para sacar a un grupo, achicá la condición.
+                    </p>
+                  ) : null}
 
                   {recipients.length > CHIP_PREVIEW_COUNT ? (
                     <button
@@ -381,7 +397,9 @@ export function BroadcastComposer({
                     >
                       {showAllRecipients
                         ? 'ver menos'
-                        : `ver los ${formatInt(recipients.length)}`}
+                        : recipients.length > CHIP_EXPANDED_MAX
+                          ? `ver los primeros ${formatInt(CHIP_EXPANDED_MAX)}`
+                          : `ver los ${formatInt(recipients.length)}`}
                     </button>
                   ) : null}
 
@@ -408,8 +426,8 @@ export function BroadcastComposer({
 
               {full ? (
                 <p className="text-xs leading-relaxed text-status-yellow">
-                  Llegaste al tope de {formatInt(BROADCAST_MAX_RECIPIENTS)} por envío. Es del
-                  backend y no se configura: para más, hacé otro envío.
+                  Llegaste al tope de {formatInt(BROADCAST_MAX_RECIPIENTS)} por envío, que es el
+                  que acepta el backend: para más, hacé otro envío.
                 </p>
               ) : null}
             </section>

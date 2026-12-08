@@ -96,7 +96,8 @@ export const getBroadcastResult = createServerFn({ method: 'GET' })
 // ── Audiencias ───────────────────────────────────────────────────────────────
 
 /**
- * Cuántos usuarios cumplen las condiciones, y quiénes son los primeros 500.
+ * Cuántos usuarios cumplen las condiciones, y quiénes son los primeros
+ * `AUDIENCE_RECIPIENT_LIMIT` (el tope de un envío).
  *
  * **POST y no GET**, a diferencia del resto de las lecturas de este archivo: el
  * payload es un array de condiciones, y serializarlo en una query string lo
