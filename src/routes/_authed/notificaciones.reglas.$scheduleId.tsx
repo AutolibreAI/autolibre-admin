@@ -12,6 +12,7 @@ import {
 import { PageHeader, SsrTag } from '~/components/PageHeader'
 import { ScheduleForm, scheduleFormReady, type ScheduleFormValues } from '~/components/ScheduleForm'
 import { TargetActionField } from '~/components/TargetActionField'
+import { ScheduleOverlapCheck } from '~/components/ScheduleOverlapCheck'
 import { Button } from '~/components/ui/button'
 import { getScheduleTargetFn, setNotificationTargetFn } from '~/fn/notification-targets'
 import type { EffectAction } from '~/lib/notification-effect'
@@ -188,14 +189,16 @@ function ScheduleDetailPage() {
         }
       />
 
-      <p className="mb-5 rounded-md border border-status-yellow/30 bg-status-yellow-bg px-3 py-2 text-xs leading-relaxed text-status-yellow">
-        Activar una regla NO le manda un push a nadie todavía: el motor que evalúa las reglas y
-        dispara los envíos es una fase aparte, que todavía no está implementada.
-        → <code>.claude/plans/notificaciones-automaticas.md</code>
+      <p className="mb-5 rounded-md border border-border bg-card px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+        Activa, la regla sale sola: el motor del backend la evalúa cada 15 minutos y encola los envíos en la próxima
+        ocurrencia (en hora de Buenos Aires). Pausala para que deje de salir.
       </p>
 
       <div className="max-w-2xl rounded-lg border border-border bg-card p-5">
         <ScheduleForm values={values} onChange={setValues} disabled={busy} />
+        <div className="mt-4">
+          <ScheduleOverlapCheck values={values} scheduleId={schedule.id} />
+        </div>
         <div className="mt-5">
           <TargetActionField id="schedule-target" value={target} onChange={setTarget} disabled={busy} />
         </div>

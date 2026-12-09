@@ -33,12 +33,12 @@ export const PARTNER_FEE_CONFIG = {
 
   // ── Paquetes de trabajos (044) ────────────────────────────────────────────
 
-  /** Trabajos que trae un paquete, por defecto en el formulario de carga. */
-  PAQUETE_TRABAJOS: 5,
+  /** Trabajos que trae un paquete, por defecto en el formulario de carga. 3 desde el 2026-12-09 (antes 5). */
+  PAQUETE_TRABAJOS: 3,
   /** Vigencia en días desde la compra (vence = compra + vigencia), por defecto. */
   PAQUETE_VIGENCIA_DIAS: 90,
-  /** Precio de referencia en ARS. `null` = a definir (el formulario lo pide a mano). */
-  PAQUETE_PRECIO_REFERENCIA: null as number | null,
+  /** Precio de referencia en ARS (precarga del formulario; se puede cambiar por venta). ARS 50.000 por 3 trabajos desde el 2026-12-09. */
+  PAQUETE_PRECIO_REFERENCIA: 50000 as number | null,
   /** Días antes del vencimiento en que un paquete figura «por vencer». */
   PAQUETE_POR_VENCER_DIAS: 15,
 

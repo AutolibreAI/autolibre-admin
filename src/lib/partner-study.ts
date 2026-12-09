@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { multiSelectParam } from './catalog'
 import { PROPOSAL_COUNT_START, monthLabel } from './partner-plans'
-import type { PlanInfo, ProposalFact } from './partner-plans'
+import type { ProposalFact } from './partner-plans'
 
 /**
  * Estudio de proveedores (`/partners/estudio`) — tarjeta "Panel admin: estudio
@@ -38,8 +38,11 @@ export const partnerStudySearchSchema = z.object({
     .default(30),
   studyZones: multiSelectParam(z.string().trim().max(120)),
   studyRubros: multiSelectParam(z.string().trim().max(60)),
-  /** Códigos de `subscription_plans` (`free`, `plus`…): el catálogo es de la base, no un enum nuestro. */
-  studyPlans: multiSelectParam(z.string().trim().regex(/^[a-z0-9_]{1,40}$/)),
+  /**
+   * Sin planes desde el 2026-11-26 (ya no se venden suscripciones). En su lugar,
+   * el paquete prepago: con paquete vigente / sin paquete (2026-12-09).
+   */
+  studyPackage: z.enum(['all', 'with', 'without']).catch('all').default('all'),
 })
 export type PartnerStudySearch = z.infer<typeof partnerStudySearchSchema>
 
@@ -93,7 +96,6 @@ export interface PartnerStudyRow {
   status: string
   coverageZone: string
   categorySlugs: Array<string>
-  plan: PlanInfo | null
   /** Activas. */
   sent: number
   withdrawn: number
@@ -114,7 +116,6 @@ export interface PartnerStudyRow {
 export function studyRows(
   facts: ReadonlyArray<ProposalFact>,
   partners: ReadonlyArray<StudyPartnerRef>,
-  plans: ReadonlyMap<string, PlanInfo>,
   range: StudyRange,
 ): Array<PartnerStudyRow> {
   const byPartner = new Map<string, Array<ProposalFact>>()
@@ -138,7 +139,6 @@ export function studyRows(
       status: p.status,
       coverageZone: p.coverageZone,
       categorySlugs: p.categorySlugs,
-      plan: plans.get(p.id) ?? null,
       sent: list.filter((f) => !f.withdrawnAt).length,
       withdrawn: list.filter((f) => f.withdrawnAt).length,
       selected: list.filter((f) => f.selected).length,
@@ -195,7 +195,12 @@ export function formatMinutes(min: number | null): string {
  * proveedores; la zona va como mediana anónima y sólo con `ZONE_PEERS_MIN`
  * pares o más.
  */
-export function partnerMonthlyReport(row: PartnerStudyRow, month: string, peers: ReadonlyArray<PartnerStudyRow>): string {
+export function partnerMonthlyReport(
+  row: PartnerStudyRow,
+  month: string,
+  peers: ReadonlyArray<PartnerStudyRow>,
+  extra?: { outreach: PartnerOutreachStudy | null; confirmed: number | null },
+): string {
   const zone = row.coverageZone.trim().toLowerCase()
   const zonePeers = peers.filter(
     (p) => p.partnerId !== row.partnerId && p.coverageZone.trim().toLowerCase() === zone && !p.dormant,
@@ -209,6 +214,13 @@ export function partnerMonthlyReport(row: PartnerStudyRow, month: string, peers:
     `• Todavía sin decisión del cliente: ${row.undecided}`,
     `• Tiempo típico desde que entra el pedido hasta tu propuesta: ${formatMinutes(row.medianResponseMinutes)}`,
   ]
+  if (extra?.outreach) {
+    lines.push(
+      `• Pedidos que te mandamos por WhatsApp: ${extra.outreach.dispatched} (respondiste ${extra.outreach.responded}, en ${formatMinutes(extra.outreach.medianResponseMinutes)} típico)`,
+    )
+    if (extra.outreach.expired > 0) lines.push(`• Pedidos que vencieron sin tu respuesta: ${extra.outreach.expired}`)
+  }
+  if (extra && extra.confirmed !== null) lines.push(`• Trabajos confirmados: ${extra.confirmed}`)
   lines.push('')
   if (zonePeers.length >= ZONE_PEERS_MIN) {
     const peerSent = median(zonePeers.map((p) => p.sent + p.withdrawn))
@@ -316,16 +328,16 @@ export const STUDY_METRIC_DEPENDENCIES: ReadonlyArray<{
     note: 'Real desde el 27/10 (del alta del pedido a la propuesta).',
   },
   {
-    metric: 'Pedidos matcheados vs. propuestas (tasa de respuesta)',
-    status: 'blocked',
-    blockedBy: ['rubro'],
-    note: 'Falta registrar a qué proveedores se le ofreció cada pedido; el matcheo sale del rubro guardado.',
+    metric: 'Pedidos que le llegaron y tasa de respuesta',
+    status: 'partial',
+    blockedBy: [],
+    note: 'Desde el 09/12, de los despachos por WhatsApp (partner_outreach). Sólo cubre lo despachado por el sistema, no las derivaciones a mano.',
   },
   {
     metric: 'Pedidos vencidos sin respuesta',
-    status: 'blocked',
-    blockedBy: ['rubro'],
-    note: 'Necesita el matcheo (a quién se le ofreció) y la hora de vencimiento del pedido (72 h, sin expires_at).',
+    status: 'partial',
+    blockedBy: [],
+    note: 'Despachos que el backend venció sin respuesta (status expired). Sólo lo despachado por el sistema.',
   },
   {
     metric: 'Propuestas por rubro',
@@ -353,9 +365,9 @@ export const STUDY_METRIC_DEPENDENCIES: ReadonlyArray<{
   },
   {
     metric: 'Confirmados y disputas',
-    status: 'blocked',
-    blockedBy: ['closure'],
-    note: 'Salen de la declaración de cierre y de la respuesta del proveedor.',
+    status: 'real',
+    blockedBy: [],
+    note: 'Propuesta del taller elegida y resultado «fue» (según la persona o el equipo). Disputa: uno dice «fue» y el otro «no fue».',
   },
   {
     metric: 'Clics de perfil y reseñas',
@@ -364,3 +376,74 @@ export const STUDY_METRIC_DEPENDENCIES: ReadonlyArray<{
     note: 'No hay evento de vista ni de clic del perfil público, ni tabla de reseñas.',
   },
 ]
+
+// ── Despachos por WhatsApp y confirmados (2026-12-09) ───────────────────────
+//
+// Antes eran de ejemplo (`~/mocks/partner-study`). `partner_outreach` registra
+// cada despacho del SISTEMA (pedido + taller + fecha): «le llegó» = se lo
+// despachó, «respondió» = `responded_at`, «vencido» = `expired`. No cubre las
+// derivaciones a mano por fuera del despacho.
+
+export interface StudyOutreachFact {
+  partnerId: string
+  quoteRequestId: string
+  /** Envío del template (o aprobación, si todavía no salió). */
+  sentAt: string
+  respondedAt: string | null
+  status: string
+}
+
+export interface StudyConfirmedFact {
+  partnerId: string
+  at: string
+  disputed: boolean
+}
+
+export interface PartnerOutreachStudy {
+  /** Pedidos distintos que le llegaron por despacho. */
+  dispatched: number
+  responded: number
+  /** `null` sin despachos. */
+  responseRate: number | null
+  medianResponseMinutes: number | null
+  expired: number
+}
+
+export function outreachStudy(facts: ReadonlyArray<StudyOutreachFact>, range: StudyRange): Map<string, PartnerOutreachStudy> {
+  const by = new Map<string, Array<StudyOutreachFact>>()
+  for (const f of facts) {
+    if (!inRange(f.sentAt, range)) continue
+    by.set(f.partnerId, [...(by.get(f.partnerId) ?? []), f])
+  }
+  const out = new Map<string, PartnerOutreachStudy>()
+  for (const [partnerId, list] of by) {
+    const requests = new Set(list.map((f) => f.quoteRequestId))
+    const responded = new Set(list.filter((f) => f.respondedAt !== null).map((f) => f.quoteRequestId))
+    const expired = new Set(list.filter((f) => f.status === 'expired' && f.respondedAt === null).map((f) => f.quoteRequestId))
+    out.set(partnerId, {
+      dispatched: requests.size,
+      responded: responded.size,
+      responseRate: requests.size > 0 ? (responded.size / requests.size) * 100 : null,
+      medianResponseMinutes: median(
+        list.filter((f) => f.respondedAt !== null).map((f) => minutesBetween(f.sentAt, f.respondedAt!)),
+      ),
+      expired: expired.size,
+    })
+  }
+  return out
+}
+
+export function confirmedStudy(
+  facts: ReadonlyArray<StudyConfirmedFact>,
+  range: StudyRange,
+): Map<string, { confirmed: number; disputed: number }> {
+  const out = new Map<string, { confirmed: number; disputed: number }>()
+  for (const f of facts) {
+    if (!inRange(f.at, range)) continue
+    const c = out.get(f.partnerId) ?? { confirmed: 0, disputed: 0 }
+    if (f.disputed) c.disputed++
+    else c.confirmed++
+    out.set(f.partnerId, c)
+  }
+  return out
+}

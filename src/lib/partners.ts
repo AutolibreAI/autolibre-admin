@@ -329,6 +329,8 @@ export interface PartnerOption {
    * (`QUOTE_PROPOSAL_PARTNER_WITHOUT_WHATSAPP`), y acá sólo se ve si falta.
    */
   hasWhatsapp: boolean
+  /** Despachado en el pedido que se está mirando: va primero al cargar una propuesta. */
+  dispatched?: boolean
 }
 
 export interface PartnerCandidate {

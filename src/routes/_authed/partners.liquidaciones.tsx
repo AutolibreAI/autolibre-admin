@@ -197,19 +197,21 @@ function ConfigNote({ jobs, packagesAvailable }: { jobs: ReadonlyArray<FeeJob>; 
   const c = PARTNER_FEE_CONFIG
   const liq = jobs.filter((j) => j.kind === 'liquidable' && j.status === 'pendiente')
   const free = liq.filter((j) => j.exclusion === 'primer_trabajo').length
+  const referral = liq.filter((j) => j.exclusion === 'cabecera').length
   const covered = liq.filter((j) => j.exclusion === 'paquete').length
   const fee = liq.filter((j) => j.exclusion === null).length
   return (
     <div className="mb-4 space-y-1 text-xs text-muted-foreground">
       <p>
         Regla vigente (sin suscripciones): por cada trabajo confirmado por AutoLibre (equipo o cliente dijo «fue»), sin
-        duplicados, pruebas ni cuentas internas — 1) el primero de cada proveedor es gratis
+        duplicados, pruebas ni cuentas internas — 0) si el cliente llegó por el código de taller de cabecera de ese
+        proveedor, no paga fee (y no cuenta como su primer trabajo); 1) el primero de cada proveedor es gratis
         {c.PRIMER_TRABAJO_GRATIS ? '' : ' (APAGADO en la config)'}; 2) si tiene un paquete vigente a la fecha del
         trabajo con saldo, lo cubre el que vence primero; 3) si no, {ars(c.FEE_POR_TRABAJO)}.{' '}
         {c.FECHA_INICIO ? `Se cobra desde el ${feeDay(c.FECHA_INICIO)}.` : 'Fecha de inicio del cobro: a definir.'}
       </p>
       <p>
-        Pendientes hoy: {formatInt(free)} gratis (primer trabajo) · {formatInt(covered)} cubiertos por paquete ·{' '}
+        Pendientes hoy: {formatInt(referral)} sin fee (taller de cabecera) · {formatInt(free)} gratis (primer trabajo) · {formatInt(covered)} cubiertos por paquete ·{' '}
         {formatInt(fee)} con fee.
         {!packagesAvailable ? ' Falta la migración 044: ningún trabajo se cubre con paquete.' : ''}
       </p>

@@ -113,6 +113,11 @@ export interface FeeJobFacts {
   attribution: FeeAttribution | null
   proposals: Array<FeeProposal>
   charge: FeeCharge | null
+  /**
+   * Talleres cuyo código de taller de cabecera canjeó el cliente (2026-12-09).
+   * Un trabajo con uno de ellos no paga fee. Opcional: los tests viejos no lo traen.
+   */
+  referralPartnerIds?: Array<string>
 }
 
 export interface FeePartnerFacts {
@@ -128,10 +133,11 @@ export interface FeePartnerFacts {
 
 export type FeeJobKind = 'disputa' | 'sin_atribuir' | 'liquidable'
 
-export type FeeExclusion = 'antes_de_inicio' | 'primer_trabajo' | 'paquete'
+export type FeeExclusion = 'antes_de_inicio' | 'cabecera' | 'primer_trabajo' | 'paquete'
 
 export const FEE_EXCLUSION_LABELS: Record<FeeExclusion, string> = {
   antes_de_inicio: 'Anterior a la fecha de inicio del cobro',
+  cabecera: 'Sin fee (llegó por el código de taller de cabecera)',
   primer_trabajo: 'Gratis (primer trabajo)',
   paquete: 'Cubierto por paquete',
 }
@@ -197,10 +203,15 @@ export function classifyFeeJobs(
     return { f, partnerId, partnerSource, kind }
   })
 
+  // Llegó por el código de taller de cabecera de ESE taller: sin fee, y no
+  // consume el «primer trabajo gratis» (2026-12-09).
+  const viaReferral = (f: FeeJobFacts, partnerId: string | null) =>
+    partnerId !== null && (f.referralPartnerIds ?? []).some((id) => id.toLowerCase() === partnerId.toLowerCase())
+
   // El primer trabajo de cada taller: entre los liquidables no anulados, por día.
   const firstByPartner = new Map<string, string>()
   for (const { f, partnerId } of [...base]
-    .filter((b) => b.kind === 'liquidable' && b.f.charge?.status !== 'anulado')
+    .filter((b) => b.kind === 'liquidable' && b.f.charge?.status !== 'anulado' && !viaReferral(b.f, b.partnerId))
     .sort((a, b) => byJobOrder(a.f, b.f))) {
     if (partnerId && !firstByPartner.has(partnerId)) firstByPartner.set(partnerId, f.quoteRequestId)
   }
@@ -213,6 +224,7 @@ export function classifyFeeJobs(
     let exclusion: FeeExclusion | null = null
     if (kind === 'liquidable' && status === 'pendiente') {
       if (config.FECHA_INICIO && f.jobDay < config.FECHA_INICIO) exclusion = 'antes_de_inicio'
+      else if (viaReferral(f, partnerId)) exclusion = 'cabecera'
       else if (config.PRIMER_TRABAJO_GRATIS && isFirst) exclusion = 'primer_trabajo'
     }
     return { f, partnerId, partnerSource, kind, status, isFirst, exclusion }

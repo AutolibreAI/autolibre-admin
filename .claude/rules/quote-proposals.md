@@ -311,6 +311,21 @@ Al declarar «No fue» en la tarjeta «¿Fue al taller?», el operador puede car
   cada motivo. **Cualquier opción distinta de Todos acota a `user_outcome = 'not_hired'`**: «Sin
   motivo» es «no fue y no se cargó motivo», no «todo pedido sin motivo».
 
+## «Resultado y cierre»: declarar si fue y cerrar son UN paso (2026-12-09)
+
+La tarjeta «¿Fue al taller?» y «Cerrar pedido» de «Acciones» se unificaron en «Resultado y cierre»
+(`QuoteUserOutcomeCard`). La regla es `quoteResolutionPlan` (`~/lib/quote-user-flow`, con tests):
+Fue / No fue declaran en nombre de la persona Y cierran (resultado del operador igual, motivo
+sugerido «Resuelto»); «Todavía no fue» sólo declara; «No contestó» y «Sin preguntar» sólo cierran.
+Sin `answered_at` se cierra igual con el resultado del operador, sin declarar. Con el pedido ya
+cerrado sólo se declara o corrige.
+
+- `resolveQuoteRequestFn` (`~/fn/quote-user-flow`): primero la declaración (HTTP), después el cierre
+  (SP de la 011). No son atómicas: si la declaración entra y el cierre falla, el error lleva
+  `QUOTE_RESOLVE_PARTIAL` y «Reintentar» manda SÓLO el cierre.
+- El tablero de `/leads/pedidos` sigue cerrando con `closeQuoteRequestFn` sin declarar (no pide la
+  fecha del trabajo). `CloseFields` sigue siendo de él.
+
 ## Cómo verificar un cambio acá
 
 `pnpm typecheck`. El recorrido real (enviar, precargar, corregir, retirar,

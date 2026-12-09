@@ -1,9 +1,8 @@
 import { useId, useState, type ReactNode } from 'react'
 import { useRouter } from '@tanstack/react-router'
-import { CheckCheck, Lock, MessageSquarePlus, PhoneCall, XCircle } from 'lucide-react'
+import { CheckCheck, Lock, MessageSquarePlus, PhoneCall } from 'lucide-react'
 import {
   addQuoteRequestInternalNoteFn,
-  closeQuoteRequestFn,
   markQuoteRequestAnsweredFn,
   markQuoteRequestContactedFn,
 } from '~/fn/quote-requests'
@@ -232,7 +231,17 @@ export function QuoteRequestActions({
               </div>
             )}
           </div>
-          <CloseForm quoteRequestId={quoteRequestId} busy={busy} run={run} />
+          {/*
+            Cerrar el pedido se unificó con «¿Fue al taller?» el 2026-12-09: un solo
+            paso en «Resultado y cierre» (`QuoteUserOutcomeCard`, arriba).
+          */}
+          <div>
+            <FormTitle>Cerrar pedido</FormTitle>
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              Se cierra desde «Resultado y cierre», arriba: ahí se carga si fue al taller y, en el mismo paso, se
+              cierra el pedido.
+            </p>
+          </div>
         </div>
         <p className="mt-6 border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
           Cada acción corre un stored procedure de <code className="font-mono">ops</code> que valida el estado
@@ -293,95 +302,6 @@ function AnsweredForm({
         <CheckCheck className="size-3.5" aria-hidden />
         {busy ? 'Guardando…' : 'Marcar respondido'}
       </Button>
-    </form>
-  )
-}
-
-// ── abierto → closed ─────────────────────────────────────────────────────────
-
-/**
- * Cerrar es irreversible (el SP no reabre y un cerrado no admite notas), así
- * que el botón no cierra: pide confirmación en línea, con el resumen de lo que
- * se va a guardar. Mientras se confirma, los campos quedan bloqueados — lo que
- * se confirma es exactamente lo que viaja.
- */
-function CloseForm({ quoteRequestId, busy, run }: { quoteRequestId: string; busy: boolean; run: RunFn }) {
-  const [code, setCode] = useState<OperatorCloseReason | null>(null)
-  // `null` = "Sin preguntar": no se sabe cómo terminó. NO es `no_response`.
-  const [outcome, setOutcome] = useState<QuoteRequestOutcome | null>(null)
-  const [note, setNote] = useState('')
-  const [confirming, setConfirming] = useState(false)
-
-  return (
-    <form
-      className="space-y-3"
-      onSubmit={(e) => {
-        e.preventDefault()
-        if (!code || !confirming) return
-        void run(
-          () =>
-            closeQuoteRequestFn({
-              data: {
-                quoteRequestId,
-                closeReasonCode: code,
-                outcome: outcome ?? undefined,
-                internalNote: note.trim() || undefined,
-              },
-            }),
-          'Pedido cerrado.',
-        ).then((ok) => {
-          if (!ok) setConfirming(false)
-        })
-      }}
-    >
-      <div>
-        <FormTitle>Cerrar pedido</FormTitle>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          Desde cualquier estado abierto. «Cancelado por el usuario» no se ofrece: lo pone sólo la app.
-        </p>
-      </div>
-
-      <fieldset disabled={confirming || busy} className="space-y-3 disabled:opacity-60">
-        <CloseFields
-          code={code}
-          onCode={setCode}
-          outcome={outcome}
-          onOutcome={setOutcome}
-          note={note}
-          onNote={setNote}
-        />
-      </fieldset>
-
-      {confirming && code ? (
-        <div className="rounded-md border border-status-yellow/30 bg-status-yellow-bg p-3">
-          <p className="text-xs leading-relaxed text-status-yellow">
-            Cerrar es definitivo: el pedido no se reabre y no admite más notas internas. Motivo:{' '}
-            <strong>{quoteCloseReasonLabel(code)}</strong> · Resultado:{' '}
-            <strong>{outcome ? quoteOutcomeLabel(outcome) : 'Sin preguntar'}</strong>.
-          </p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <Button type="submit" size="sm" disabled={busy} className="gap-1.5">
-              <XCircle className="size-3.5" aria-hidden />
-              {busy ? 'Cerrando…' : 'Sí, cerrar pedido'}
-            </Button>
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setConfirming(false)}>
-              Volver
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={busy || code === null}
-          onClick={() => setConfirming(true)}
-          className="gap-1.5"
-        >
-          <XCircle className="size-3.5" aria-hidden />
-          Cerrar pedido…
-        </Button>
-      )}
     </form>
   )
 }

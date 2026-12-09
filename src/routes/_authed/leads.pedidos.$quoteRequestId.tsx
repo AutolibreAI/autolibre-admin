@@ -51,8 +51,12 @@ import { getQuoteUserFlowProvenanceFn } from '~/fn/quote-user-flow'
 import { quoteNotHiredReasonLabel, type QuoteUserFlowProvenance } from '~/lib/quote-user-flow'
 import { PartnerDispatch } from '~/components/PartnerDispatch'
 import { getDispatchPartnerFactsFn, getPartnerDispatchFn } from '~/fn/partner-dispatch'
+import { prioritizeDispatched } from '~/lib/partner-dispatch'
+import { FichaSection } from '~/components/FichaSection'
+import { QuoteSpendField } from '~/components/QuoteSpendField'
+import { getQuoteSpendFn } from '~/fn/quote-spend'
 import { familiesOfServices } from '~/lib/quote-services'
-import { QuoteContactedCard, QuoteRequestActions, QuoteRequestNoteComposer } from '~/components/QuoteRequestActions'
+import { QuoteRequestActions, QuoteRequestNoteComposer } from '~/components/QuoteRequestActions'
 import { QuoteRequestEditor } from '~/components/QuoteRequestEditor'
 import { QuoteLocationSection } from '~/components/QuoteLocationSection'
 import { QuotePlateIdentifier } from '~/components/QuotePlateIdentifier'
@@ -140,6 +144,7 @@ export const Route = createFileRoute('/_authed/leads/pedidos/$quoteRequestId')({
         dispatch: { available: false as const },
         dispatchFacts: null,
         userFlow: { available: false } as QuoteUserFlowProvenance,
+        spend: null,
       }
 
     // Los presupuestos viejos de `ops` ya no tienen tarjeta (2026-10-27): se
@@ -157,7 +162,7 @@ export const Route = createFileRoute('/_authed/leads/pedidos/$quoteRequestId')({
     // seguimiento como resultados propios: nunca tira, así que no frena la ficha.
     // La procedencia de la elección y del resultado (quién los cargó): sin las
     // columnas del backend vuelve `{ available: false }`, nunca un 500.
-    const [catalog, zones, responses, partnerOptions, templates, vehicleProfile, photos, proposals, dispatch, dispatchFacts, userFlow] = await Promise.all([
+    const [catalog, zones, responses, partnerOptions, templates, vehicleProfile, photos, proposals, dispatch, dispatchFacts, userFlow, spend] = await Promise.all([
       getServiceCatalog({ signal }),
       listPartnerZonesFn({ signal }),
       listQuoteResponsesFn({ data: params, signal }),
@@ -173,6 +178,8 @@ export const Route = createFileRoute('/_authed/leads/pedidos/$quoteRequestId')({
       // Si falla, la tarjeta se muestra igual sin esos datos.
       getDispatchPartnerFactsFn({ data: { quoteRequestId: params.quoteRequestId }, signal }).catch(() => null),
       getQuoteUserFlowProvenanceFn({ data: params, signal }),
+      // «¿Gastó en el taller?» (051). Sin la 051: `{ available: false }`.
+      getQuoteSpendFn({ data: params, signal }).catch(() => null),
     ])
 
     // Precedencia (`.claude/rules/leads.md` / el plan §5, trampa 6): el search
@@ -223,6 +230,7 @@ export const Route = createFileRoute('/_authed/leads/pedidos/$quoteRequestId')({
       dispatch,
       dispatchFacts,
       userFlow,
+      spend,
     }
   },
 
@@ -256,6 +264,7 @@ function QuoteRequestScreen() {
     dispatch,
     dispatchFacts,
     userFlow,
+    spend,
   } = Route.useLoaderData()
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
@@ -290,6 +299,9 @@ function QuoteRequestScreen() {
   // backend y la plantilla «Presupuestos» puede repetir lo que ya le llegó.
   const hasAppSends = proposals.available && proposals.hasAppSends
   const activeProposals = proposals.available ? proposals.active : []
+  // Al cargar una propuesta, los talleres despachados en ESTE pedido van primero (2026-12-09).
+  const dispatchedPartnerIds = dispatch.available && dispatch.outreach.ok ? dispatch.outreach.data.map((r) => r.partnerId) : []
+  const proposalPartnerOptions = prioritizeDispatched(partnerOptions, dispatchedPartnerIds)
   // El mensaje «Presupuestos» sale de las propuestas activas, las MISMAS que
   // se ven en la tarjeta de abajo (y en la app, si la persona tiene cuenta).
   const messageEntries = activeProposals.map(proposalToMessageEntry)
@@ -535,8 +547,111 @@ function QuoteRequestScreen() {
       */}
       {d.vehicleId && vehicleProfile ? <QuoteVehicleProfileCard profile={vehicleProfile} /> : null}
 
-      <QuoteTemplates detail={d} entries={messageEntries} templates={templates} hasAppSends={hasAppSends} />
+      {/*
+        Orden pedido el 2026-12-09, de arriba hacia abajo: datos del pedido →
+        clasificación → candidatos y despacho → talleres despachados →
+        propuestas → notas internas → el resto. Cada bloque es un desplegable
+        (`FichaSection`, `<details>` nativo): los montados adentro no se
+        desmontan al plegar, así que ningún aviso se pierde.
+      */}
+      <FichaSection title="Clasificación: rubros y servicios" hint="lo que usa el despacho para sugerir talleres" defaultOpen>
+      <PartnerCandidates
+        key={`classification-${d.id}`}
+        quoteRequestId={d.id}
+        publicNumber={d.publicNumber}
+        detail={d}
+        templates={templates}
+        pedidoHasLocation={quoteMapLocation(d) !== null}
+        catalog={catalog}
+        zones={zones}
+        savedCategorySlugs={d.rubroCategorySlugs}
+        savedServiceSlugs={d.operatorServiceSlugs}
+        selectedCategorySlugs={effectiveCategorySlugs}
+        candidates={candidates}
+        onChangeCategories={setQuoteRubros}
+        requestVehicle={dispatchFacts?.requestVehicle ?? null}
+        mode="classification"
+      />
+      </FichaSection>
 
+      <FichaSection title="Despacho por WhatsApp" hint="candidatos y talleres despachados" defaultOpen>
+      {/*
+        El ÚNICO lugar donde se carga lo que consiguió el operador, llegue el
+        pedido por la app o por WhatsApp (2026-10-27: la tarjeta de
+        Presupuestos de `ops` se sacó). Con cuenta, la persona lo ve en la app;
+        siempre, arma el mensaje «Presupuestos» de arriba.
+        → `.claude/rules/quote-proposals.md`
+      */}
+      {/*
+        Despacho por WhatsApp (0142): el backend le manda el pedido a hasta 3
+        talleres. Va antes de las propuestas: es de donde salen.
+        → `.claude/rules/partner-dispatch.md`
+      */}
+      <PartnerDispatch
+        key={`dispatch-${d.id}`}
+        quoteRequestId={d.id}
+        publicNumber={d.publicNumber}
+        data={dispatch}
+        facts={dispatchFacts}
+        detail={d}
+        proposalPartnerIds={activeProposals.flatMap((p) => (p.partnerId ? [p.partnerId] : []))}
+      />
+      </FichaSection>
+
+      <FichaSection title="Cargar propuestas" defaultOpen>
+      <QuoteProposals
+        key={`proposals-${d.id}`}
+        quoteRequestId={d.id}
+        data={proposals}
+        responses={responseRows}
+        partners={proposalPartnerOptions}
+        hasUser={d.userId !== null}
+        channel={d.channel}
+        status={d.status}
+        renderSelectAction={(p) => (
+          <MarkProposalSelectedButton
+            quoteRequestId={d.id}
+            proposal={p}
+            facts={d}
+            currentSelection={selectedProposal}
+          />
+        )}
+        selectionProvenance={
+          <QuoteUserFlowProvenanceLine
+            provenance={userFlow}
+            step="selection"
+            hasValue={selectedProposal !== null}
+            at={proposals.available ? proposals.selectedAt : null}
+            hasAccount={d.userId !== null}
+          />
+        }
+      />
+      </FichaSection>
+
+      {/*
+        Mensajes abiertos y al lado de las propuestas (2026-12-09): «Apertura»,
+        «Presupuestos» y «Pedir cotización» se usan en cada pedido mientras el
+        envío no esté automatizado.
+      */}
+      <FichaSection title="Mensajes para copiar" hint="apertura, presupuestos y pedido de cotización" defaultOpen>
+      <QuoteTemplates detail={d} entries={messageEntries} templates={templates} hasAppSends={hasAppSends} />
+      </FichaSection>
+
+      <FichaSection title="Notas internas" defaultOpen>
+        <Card>
+          <CardContent className="pt-6">
+            <SectionTitle>Notas internas</SectionTitle>
+            <p className="mb-3 mt-1 text-xs text-muted-foreground">
+              Las escribe el operador; la persona nunca las ve. El sello es hora de Buenos Aires, tal cual lo
+              pone <code className="font-mono">ops.add_quote_request_internal_note</code>.
+            </p>
+            <NotesThread raw={d.internalNotes} />
+            <QuoteRequestNoteComposer key={d.id} quoteRequestId={d.id} status={d.status} />
+          </CardContent>
+        </Card>
+      </FichaSection>
+
+      <FichaSection title="Estado y resultado" defaultOpen>
       <Card className="mb-4">
         <CardContent className="pt-6">
           <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -587,74 +702,9 @@ function QuoteRequestScreen() {
           </div>
         </CardContent>
       </Card>
-
-      {/* Las fotos del problema: las de la app y las que llegan por WhatsApp. */}
-      <QuoteRequestPhotos key={`photos-${d.id}`} quoteRequestId={d.id} data={photos} />
-
       {/*
-        «Marcar contactado», entre Fotos y Despacho (2026-11-20), sólo para
-        WhatsApp y web: a un pedido de la app no hace falta escribirle.
-      */}
-      <QuoteContactedCard
-        key={`contacted-${d.id}`}
-        quoteRequestId={d.id}
-        status={d.status}
-        channel={d.channel}
-        contactedAt={d.contactedAt}
-      />
-
-      {/*
-        El ÚNICO lugar donde se carga lo que consiguió el operador, llegue el
-        pedido por la app o por WhatsApp (2026-10-27: la tarjeta de
-        Presupuestos de `ops` se sacó). Con cuenta, la persona lo ve en la app;
-        siempre, arma el mensaje «Presupuestos» de arriba.
-        → `.claude/rules/quote-proposals.md`
-      */}
-      {/*
-        Despacho por WhatsApp (0142): el backend le manda el pedido a hasta 3
-        talleres. Va antes de las propuestas: es de donde salen.
-        → `.claude/rules/partner-dispatch.md`
-      */}
-      <PartnerDispatch
-        key={`dispatch-${d.id}`}
-        quoteRequestId={d.id}
-        publicNumber={d.publicNumber}
-        data={dispatch}
-        facts={dispatchFacts}
-        detail={d}
-      />
-
-      <QuoteProposals
-        key={`proposals-${d.id}`}
-        quoteRequestId={d.id}
-        data={proposals}
-        responses={responseRows}
-        partners={partnerOptions}
-        hasUser={d.userId !== null}
-        channel={d.channel}
-        status={d.status}
-        renderSelectAction={(p) => (
-          <MarkProposalSelectedButton
-            quoteRequestId={d.id}
-            proposal={p}
-            facts={d}
-            currentSelection={selectedProposal}
-          />
-        )}
-        selectionProvenance={
-          <QuoteUserFlowProvenanceLine
-            provenance={userFlow}
-            step="selection"
-            hasValue={selectedProposal !== null}
-            at={proposals.available ? proposals.selectedAt : null}
-            hasAccount={d.userId !== null}
-          />
-        }
-      />
-
-      {/*
-        «¿Fue al taller?»: el resultado de la persona con quién lo cargó, y
-        «Declarar si fue» en su nombre. Con cuenta o sin ella. → `~/components/QuoteUserFlow`
+        «Resultado y cierre»: declarar si fue (en nombre de la persona) y cerrar
+        el pedido son UN paso desde el 2026-12-09. → `~/components/QuoteUserFlow`
       */}
       <QuoteUserOutcomeCard
         key={`user-outcome-${d.id}`}
@@ -664,7 +714,12 @@ function QuoteRequestScreen() {
       />
 
       <QuoteClosureCard key={`closure-${d.id}`} detail={d} proposals={proposals} />
-
+      <QuoteSpendField
+        key={`spend-${d.id}`}
+        quoteRequestId={d.id}
+        went={d.outcome === 'hired' || d.userOutcome === 'hired'}
+        spend={spend}
+      />
       {/*
         `key` por pedido: navegar de uno a otro no arrastra un formulario a medio llenar.
         Con prefijo, igual que los hermanos de arriba: dos hermanos con el MISMO key
@@ -678,7 +733,14 @@ function QuoteRequestScreen() {
         closeReasonCode={d.closeReasonCode}
         loadedProposals={activeProposals.length}
       />
+      </FichaSection>
 
+      <FichaSection title="Fotos" defaultOpen>
+      {/* Las fotos del problema: las de la app y las que llegan por WhatsApp. */}
+      <QuoteRequestPhotos key={`photos-${d.id}`} quoteRequestId={d.id} data={photos} />
+      </FichaSection>
+
+      <FichaSection title="Derivar a un taller (clasificación y candidatos, vista anterior)">
       <PartnerCandidates
         key={`candidates-${d.id}`}
         quoteRequestId={d.id}
@@ -695,8 +757,9 @@ function QuoteRequestScreen() {
         onChangeCategories={setQuoteRubros}
         requestVehicle={dispatchFacts?.requestVehicle ?? null}
       />
+      </FichaSection>
 
-      <div className="mb-4 grid gap-4 lg:grid-cols-2">
+      <FichaSection title="Recorrido">
         <Card>
           <CardContent className="pt-6">
             <SectionTitle>Recorrido</SectionTitle>
@@ -705,18 +768,7 @@ function QuoteRequestScreen() {
           </CardContent>
         </Card>
 
-        <Card>
-          <CardContent className="pt-6">
-            <SectionTitle>Notas internas</SectionTitle>
-            <p className="mb-3 mt-1 text-xs text-muted-foreground">
-              Las escribe el operador; la persona nunca las ve. El sello es hora de Buenos Aires, tal cual lo
-              pone <code className="font-mono">ops.add_quote_request_internal_note</code>.
-            </p>
-            <NotesThread raw={d.internalNotes} />
-            <QuoteRequestNoteComposer key={d.id} quoteRequestId={d.id} status={d.status} />
-          </CardContent>
-        </Card>
-      </div>
+      </FichaSection>
 
       {/*
         `<details>` nativo: el payload crudo es para depurar, no para leer todos

@@ -500,3 +500,97 @@ export interface DispatchPartnerFactsResult {
    */
   requestVehicle?: { catalogType: string | null; label: string | null } | null
 }
+
+// ── Talleres despachados: el estado que se lee de un vistazo (2026-12-09) ──
+//
+// `partner_outreach.status` es el ciclo del backend. Para el operador hay cinco
+// lecturas, en este orden de "qué tan avanzado está": una propuesta ya cargada
+// para ese taller en este pedido manda sobre todo lo demás (es lo que se busca);
+// después lo que respondió el taller. `expired`/`failed`/`cancelled` cuentan como
+// "sin respuesta": no contestó, y eso es lo que importa para insistir o no.
+
+export const DISPATCHED_STATES = ['proposal', 'interested', 'details_sent', 'no_response', 'declined'] as const
+export type DispatchedState = (typeof DISPATCHED_STATES)[number]
+
+export const DISPATCHED_STATE_LABELS: Record<DispatchedState, string> = {
+  proposal: 'Propuesta cargada',
+  interested: 'Le interesa',
+  details_sent: 'Detalles enviados',
+  no_response: 'Sin respuesta',
+  declined: 'Rechazó',
+}
+
+export const DISPATCHED_STATE_TONES: Record<DispatchedState, OutreachTone> = {
+  proposal: 'success',
+  interested: 'success',
+  details_sent: 'success',
+  no_response: 'warn',
+  declined: 'danger',
+}
+
+export function dispatchedState(
+  row: Pick<OutreachRow, 'status' | 'partnerId'>,
+  proposalPartnerIds: ReadonlySet<string>,
+): DispatchedState {
+  if (proposalPartnerIds.has(row.partnerId.toLowerCase())) return 'proposal'
+  switch (row.status) {
+    case 'interested':
+      return 'interested'
+    case 'details_sent':
+      return 'details_sent'
+    case 'declined':
+      return 'declined'
+    default:
+      return 'no_response'
+  }
+}
+
+/**
+ * Ordenados por lo que respondieron: propuesta → le interesa / detalles →
+ * sin respuesta → rechazó. Dentro de cada grupo, el que respondió antes
+ * primero (y los que no respondieron, por orden de aprobación). Estable.
+ */
+export function sortDispatched<T extends Pick<OutreachRow, 'status' | 'partnerId' | 'respondedAt' | 'approvedAt'>>(
+  rows: ReadonlyArray<T>,
+  proposalPartnerIds: ReadonlySet<string>,
+): Array<T> {
+  const rank = (r: T) => DISPATCHED_STATES.indexOf(dispatchedState(r, proposalPartnerIds))
+  return rows
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => {
+      const d = rank(a.r) - rank(b.r)
+      if (d !== 0) return d
+      const ra = a.r.respondedAt ? Date.parse(a.r.respondedAt) : Infinity
+      const rb = b.r.respondedAt ? Date.parse(b.r.respondedAt) : Infinity
+      if (ra !== rb) return ra - rb
+      return a.i - b.i
+    })
+    .map((x) => x.r)
+}
+
+/**
+ * «No lo toma»: el taller dijo que sí y después no lo hace. El motivo es
+ * opcional. Hoy NO se puede guardar: el backend no expone una transición
+ * admin a `declined` (`git grep` 2026-12-09, `AdminPartnerOutreachController`
+ * sólo tiene el borrador y la aprobación). → `docs/pedido-backend-outreach-declined.md`
+ */
+export const OUTREACH_DECLINE_REASONS = ['not_rubro', 'not_brand', 'no_slot', 'other'] as const
+export type OutreachDeclineReason = (typeof OUTREACH_DECLINE_REASONS)[number]
+export const OUTREACH_DECLINE_REASON_LABELS: Record<OutreachDeclineReason, string> = {
+  not_rubro: 'No hace el rubro',
+  not_brand: 'No toma esa marca',
+  no_slot: 'Sin turno',
+  other: 'Otro',
+}
+/** `false` mientras no exista el endpoint del backend. */
+export const OUTREACH_DECLINE_AVAILABLE = false
+
+/** Los ids de partner primero si fueron despachados en el pedido, el resto después (orden estable). */
+export function prioritizeDispatched<T extends { id: string }>(
+  options: ReadonlyArray<T>,
+  dispatchedIds: ReadonlyArray<string>,
+): Array<T & { dispatched: boolean }> {
+  const set = new Set(dispatchedIds.map((id) => id.toLowerCase()))
+  const tagged = options.map((o) => ({ ...o, dispatched: set.has(o.id.toLowerCase()) }))
+  return [...tagged.filter((o) => o.dispatched), ...tagged.filter((o) => !o.dispatched)]
+}

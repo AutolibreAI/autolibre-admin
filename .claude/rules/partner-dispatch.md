@@ -235,7 +235,7 @@ propuesta con partner, en el Sheet de `QuoteProposals`) y `ReplyIndicator` en el
 - **Excepción a «ni una lectura SQL de `partner_outreach`»**: `otherOpenOutreachForPartner` lee
   `partner_id`, `quote_request_id`, `status`, `template_sent_at` y `closed_at` para avisar «este
   taller tiene otro pedido abierto». Es la única. Se retira cuando el backend filtre los mensajes por
-  pedido → `docs/pedido-backend-chat-pedido-taller.md`.
+  pedido → `docs/pedido-backend-chat-por-pedido.md`.
 - El hilo es por NÚMERO, no por pedido: se muestra desde `templateSentAt` y lo anterior se pliega.
 - «Al detalle» agrega al final del campo (nunca pisa) y el monto se ofrece como botón sólo si
   «Precio desde» está vacío y la propuesta no va por ítems (`extractAmountSuggestion`: un solo monto

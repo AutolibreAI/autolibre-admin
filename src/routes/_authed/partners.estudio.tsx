@@ -38,21 +38,26 @@ import {
   STUDY_DEPENDENCY_LABELS,
   STUDY_METRIC_DEPENDENCIES,
   partnerStudySearchSchema,
+  confirmedStudy,
+  outreachStudy,
   proposalsByRubro,
   studyRows,
 } from '~/lib/partner-study'
+import { getStudyRealDataFn, type StudyRealData } from '~/fn/partner-study'
 import { quoteChannelLabel } from '~/lib/quote-requests'
 import { cn } from '~/lib/utils'
-import type { PartnerStudyRow, StudyPartnerRef } from '~/lib/partner-study'
+import type { PartnerOutreachStudy, PartnerStudyRow, StudyPartnerRef } from '~/lib/partner-study'
 
 /**
  * Estudio de proveedores: ranking, dormidos, y un reporte mensual por
  * proveedor listo para pegar en WhatsApp.
  *
  * Las propuestas son reales (las mismas que Partners › Propuestas, mismo hook y
- * misma cache). Matcheados, tasa de respuesta, vencidos, confirmaciones,
- * disputas, motivos y vistas/clics son de ejemplo (`~/mocks/partner-study`), en
- * cursiva. El plan es real (billing del backend, sólo lectura).
+ * misma cache). Desde el 2026-12-09 también son reales los despachos por
+ * WhatsApp (`partner_outreach`: le llegaron, tasa y tiempo de respuesta,
+ * vencidos), los confirmados y las disputas (`~/server/partner-study.repo`).
+ * Siguen de ejemplo las vistas y clics del perfil. Sin planes: el filtro es
+ * con / sin paquete vigente.
  *
  * `ssr: 'data-only'`: el período se mide contra el reloj del navegador y las
  * propuestas se cargan ahí.
@@ -62,12 +67,15 @@ export const Route = createFileRoute('/_authed/partners/estudio')({
   ssr: 'data-only',
   loader: async ({ abortController }) => {
     const signal = abortController.signal
-    const [quotes, partners, zones, catalog, profileFacts] = await Promise.all([
+    const [quotes, partners, zones, catalog, profileFacts, real] = await Promise.all([
       listQuoteRequestsFn({ data: { quoteStatus: 'all', quoteShowDuplicates: false }, signal }),
       listMarketplacePartners({ data: {}, signal }),
       listPartnerZonesFn({ signal }),
       getServiceCatalog({ signal }),
       listPartnerProfileFactsFn({ signal }),
+      // Despachos por WhatsApp, confirmados y paquetes vigentes (2026-12-09). Si
+      // falla, las columnas dicen que falta el dato; el resto de la pantalla sigue.
+      getStudyRealDataFn({ signal }).catch(() => ({ outreach: null, confirmed: null, withPackage: null })),
     ])
     const requests =
       'rows' in quotes
@@ -94,6 +102,7 @@ export const Route = createFileRoute('/_authed/partners/estudio')({
       rubros: catalog.map((f) => ({ slug: f.slug, name: f.name })),
       rubrosByRequest,
       profileFacts,
+      real,
     }
   },
   head: () => ({ meta: [{ title: 'Partners · Estudio — AutoLibre' }] }),
@@ -106,7 +115,7 @@ const pct = (v: number | null) => (v === null ? '—' : `${Math.round(v)} %`)
 const PARAGRAPH = '\n\n'
 
 function PartnerStudy() {
-  const { requests, partners, zones, rubros, rubrosByRequest, profileFacts } = Route.useLoaderData()
+  const { requests, partners, zones, rubros, rubrosByRequest, profileFacts, real } = Route.useLoaderData()
   const profileById = useMemo(() => new Map(profileFacts.map((f) => [f.partnerId, f])), [profileFacts])
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
@@ -114,12 +123,13 @@ function PartnerStudy() {
     navigate({ search: { ...search, ...next }, replace: true, resetScroll: false })
 
   const load = useProposalFacts(requests ?? [])
-  // Sin planes desde el 2026-11-26: el estudio ya no los mira.
-  const plans = useMemo(() => new Map<string, never>(), [])
 
   const now = useMemo(() => new Date(), [])
   const range = lastDaysRange(search.studyPeriod, now)
-  const allRows = useMemo(() => studyRows(load.facts, partners, plans, range), [load.facts, partners, plans, range.from])
+  const allRows = useMemo(() => studyRows(load.facts, partners, range), [load.facts, partners, range.from])
+  const outreachBy = useMemo(() => (real.outreach ? outreachStudy(real.outreach, range) : null), [real.outreach, range.from])
+  const confirmedBy = useMemo(() => (real.confirmed ? confirmedStudy(real.confirmed, range) : null), [real.confirmed, range.from])
+  const withPackage = useMemo(() => (real.withPackage ? new Set(real.withPackage) : null), [real.withPackage])
   const star = useMemo(() => northStar(load.facts, range), [load.facts, range.from])
   const byRubro = useMemo(
     () =>
@@ -136,7 +146,10 @@ function PartnerStudy() {
     (r) =>
       (search.studyZones.length === 0 ||
         search.studyZones.some((z) => r.coverageZone.toLowerCase().includes(z.toLowerCase()))) &&
-      (search.studyRubros.length === 0 || search.studyRubros.some((s) => r.categorySlugs.includes(s))),
+      (search.studyRubros.length === 0 || search.studyRubros.some((s) => r.categorySlugs.includes(s))) &&
+      (search.studyPackage === 'all' ||
+        withPackage === null ||
+        (search.studyPackage === 'with') === withPackage.has(r.partnerId)),
   )
   const active = rows.filter((r) => !r.dormant)
   const dormant = rows.filter((r) => r.dormant && r.status === 'active')
@@ -162,7 +175,8 @@ function PartnerStudy() {
       <MockBanner
         items={[
           'Propuestas, elegidas, sin decisión, tiempo de respuesta, canal, dormidos y el «3 en menos de 1 h» son reales.',
-          'Matcheados, tasa de respuesta, vencidos sin respuesta, confirmaciones, disputas, motivos de «no contraté», vistas y clics son de ejemplo (en cursiva).',
+          'Pedidos que le llegaron, tasa y tiempo de respuesta y vencidos sin respuesta salen de los despachos por WhatsApp del sistema (partner_outreach): cubren SÓLO lo despachado por el sistema, no las derivaciones a mano.',
+          'Confirmados = propuesta del taller elegida y resultado «fue» (según la persona o el equipo); en disputa, cuando uno dice «fue» y el otro «no fue». Vistas y clics del perfil siguen de ejemplo (en cursiva).',
           'Propuestas por rubro usa el rubro que guardó el operador o, si no hay, el que sugirió la IA. Por urgencia no se puede: el pedido no la guarda.',
         ]}
       />
@@ -185,6 +199,26 @@ function PartnerStudy() {
             placeholder="Todas"
           />
         </div>
+        <FilterGroup label="Paquete">
+          {(
+            [
+              ['all', 'Todos'],
+              ['with', 'Con paquete vigente'],
+              ['without', 'Sin paquete'],
+            ] as const
+          ).map(([v, label]) => (
+            <Chip
+              key={v}
+              active={search.studyPackage === v}
+              onClick={() => setSearch({ studyPackage: v })}
+            >
+              {label}
+            </Chip>
+          ))}
+        </FilterGroup>
+        {withPackage === null ? (
+          <span className="text-xs text-muted-foreground">Falta el dato de paquetes (migración 044).</span>
+        ) : null}
         <div className="w-56 space-y-1.5">
           <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Rubro</span>
           <MultiSelect
@@ -219,9 +253,10 @@ function PartnerStudy() {
               <TableHead className="text-right">Elegida / otra / sin decisión</TableHead>
               <TableHead className="text-right">Mediana de respuesta</TableHead>
               <TableHead>Por canal</TableHead>
-              <TableHead className="text-right italic">Matcheados · tasa</TableHead>
-              <TableHead className="text-right italic">Vencidos sin respuesta</TableHead>
-              <TableHead className="text-right italic">Confirmados · disputas</TableHead>
+              <TableHead className="text-right" title="Despachos por WhatsApp del sistema">Le llegaron · respondió</TableHead>
+              <TableHead className="text-right">Tiempo de respuesta</TableHead>
+              <TableHead className="text-right">Vencidos sin respuesta</TableHead>
+              <TableHead className="text-right">Confirmados · disputas</TableHead>
               <TableHead className="text-right italic">Vistas · clics</TableHead>
               <TableHead />
             </TableRow>
@@ -229,12 +264,20 @@ function PartnerStudy() {
           <TableBody>
             {active.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={10} className="py-10 text-center text-sm text-muted-foreground">
+                <TableCell colSpan={11} className="py-10 text-center text-sm text-muted-foreground">
                   {load.loading ? 'Cargando propuestas…' : 'Ningún proveedor con propuestas en este período y filtro.'}
                 </TableCell>
               </TableRow>
             ) : (
-              active.map((r) => <StudyRow key={r.partnerId} row={r} onReport={() => setReportFor(r)} />)
+              active.map((r) => (
+                <StudyRow
+                  key={r.partnerId}
+                  row={r}
+                  outreach={outreachBy === null ? undefined : (outreachBy.get(r.partnerId) ?? null)}
+                  confirmed={confirmedBy === null ? undefined : (confirmedBy.get(r.partnerId) ?? { confirmed: 0, disputed: 0 })}
+                  onReport={() => setReportFor(r)}
+                />
+              ))
             )}
           </TableBody>
         </Table>
@@ -344,6 +387,7 @@ function PartnerStudy() {
 
       <ReportSheet
         row={reportFor}
+        real={real}
         facts={load.facts}
         partners={partners}
         profile={reportFor ? (profileById.get(reportFor.partnerId) ?? null) : null}
@@ -353,7 +397,18 @@ function PartnerStudy() {
   )
 }
 
-function StudyRow({ row: r, onReport }: { row: PartnerStudyRow; onReport: () => void }) {
+function StudyRow({
+  row: r,
+  outreach,
+  confirmed,
+  onReport,
+}: {
+  row: PartnerStudyRow
+  /** `undefined` = falta el dato (sin `partner_outreach`); `null` = no se le despachó nada. */
+  outreach: PartnerOutreachStudy | null | undefined
+  confirmed: { confirmed: number; disputed: number } | undefined
+  onReport: () => void
+}) {
   const total = r.sent + r.withdrawn
   const x = partnerStudyExtrasMock(r.partnerId, total)
   return (
@@ -383,14 +438,31 @@ function StudyRow({ row: r, onReport }: { row: PartnerStudyRow; onReport: () => 
           .map(([c, n]) => `${quoteChannelLabel(c)} ${n}`)
           .join(' · ')}
       </TableCell>
-      <TableCell className="text-right tabular-nums italic">
-        {x.matched} · {pct(x.matched > 0 ? (total / x.matched) * 100 : null)}
-      </TableCell>
-      <TableCell className={cn('text-right tabular-nums italic', x.expiredUnanswered > 0 && 'text-status-yellow')}>
-        {x.expiredUnanswered}
-      </TableCell>
-      <TableCell className="text-right tabular-nums italic">
-        {x.confirmed} · {x.disputed}
+      {outreach === undefined ? (
+        <TableCell colSpan={3} className="text-right text-xs text-muted-foreground">
+          falta el dato (partner_outreach)
+        </TableCell>
+      ) : (
+        <>
+          <TableCell className="text-right tabular-nums">
+            {outreach ? `${outreach.dispatched} · ${pct(outreach.responseRate)}` : '0'}
+          </TableCell>
+          <TableCell className="text-right tabular-nums">
+            {outreach ? formatMinutes(outreach.medianResponseMinutes) : '—'}
+          </TableCell>
+          <TableCell className={cn('text-right tabular-nums', (outreach?.expired ?? 0) > 0 && 'text-status-yellow')}>
+            {outreach ? outreach.expired : '—'}
+          </TableCell>
+        </>
+      )}
+      <TableCell className="text-right tabular-nums">
+        {confirmed === undefined ? (
+          <span className="text-xs text-muted-foreground">falta el dato</span>
+        ) : (
+          <>
+            {confirmed.confirmed} · <span className={cn(confirmed.disputed > 0 && 'text-status-yellow')}>{confirmed.disputed}</span>
+          </>
+        )}
       </TableCell>
       <TableCell className="text-right tabular-nums italic">
         {x.profileViews} · {x.contactClicks}
@@ -406,12 +478,14 @@ function StudyRow({ row: r, onReport }: { row: PartnerStudyRow; onReport: () => 
 
 function ReportSheet({
   row,
+  real,
   facts,
   partners,
   profile,
   onClose,
 }: {
   row: PartnerStudyRow | null
+  real: StudyRealData
   facts: ReturnType<typeof useProposalFacts>['facts']
   partners: Array<StudyPartnerRef>
   /** Qué tiene cargado su perfil, para «Cómo mejorar tu perfil». */
@@ -424,12 +498,22 @@ function ReportSheet({
 
   // El reporte es por mes calendario, no por el período del ranking: las filas
   // se recalculan para ese mes, con los mismos datos.
-  const monthRows = useMemo(() => studyRows(facts, partners, new Map(), monthRange(month)), [facts, partners, month])
+  const monthRows = useMemo(() => studyRows(facts, partners, monthRange(month)), [facts, partners, month])
+  const monthOutreach = useMemo(() => (real.outreach ? outreachStudy(real.outreach, monthRange(month)) : null), [real.outreach, month])
+  const monthConfirmed = useMemo(() => (real.confirmed ? confirmedStudy(real.confirmed, monthRange(month)) : null), [real.confirmed, month])
   const mine = row ? monthRows.find((r) => r.partnerId === row.partnerId) : undefined
   const tips = profileTipsBlock(profile)
   const text =
     row && mine
-      ? [partnerMonthlyReport({ ...mine, plan: row.plan }, month, monthRows), tips].filter(Boolean).join(PARAGRAPH)
+      ? [
+          partnerMonthlyReport(mine, month, monthRows, {
+            outreach: monthOutreach ? (monthOutreach.get(mine.partnerId) ?? null) : null,
+            confirmed: monthConfirmed ? (monthConfirmed.get(mine.partnerId)?.confirmed ?? 0) : null,
+          }),
+          tips,
+        ]
+          .filter(Boolean)
+          .join(PARAGRAPH)
       : ''
 
   return (

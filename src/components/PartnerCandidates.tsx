@@ -149,6 +149,8 @@ interface PartnerCandidatesProps {
   selectedCategorySlugs: Array<string>
   candidates: Array<PartnerCandidate>
   onChangeCategories: (slugs: Array<string>) => void
+  /** `classification` = sólo rubros, servicios y «Guardar clasificación» (va arriba del despacho). */
+  mode?: 'classification' | 'full'
 }
 
 export function PartnerCandidates({
@@ -165,6 +167,7 @@ export function PartnerCandidates({
   candidates,
   onChangeCategories,
   requestVehicle = null,
+  mode = 'full',
 }: PartnerCandidatesProps) {
   const router = useRouter()
   const [savingRubro, setSavingRubro] = useState(false)
@@ -301,13 +304,8 @@ export function PartnerCandidates({
 
   const filterActive = zoneFilter.length > 0 || onlyFounding || activeServiceFilter.length > 0
 
-  return (
-    <Card className="mb-4">
-      <CardContent className="space-y-4 pt-6">
-        <div className="flex items-center justify-between">
-          <h2 className="font-heading text-base font-semibold">Derivar a un taller</h2>
-        </div>
-
+  const classificationBlock = (
+    <>
         <div className="flex flex-wrap items-end gap-3">
           <div className="space-y-1.5">
             <span className="block text-xs font-medium uppercase tracking-wider text-muted-foreground">
@@ -373,6 +371,31 @@ export function PartnerCandidates({
         ) : null}
 
         <AiSuggestion classification={ai} usedForRubros={savedCategorySlugs.length === 0 && savedServices.length === 0} />
+    </>
+  )
+
+  // Arriba del despacho (2026-12-09): sólo la clasificación, sin la lista de
+  // candidatos. Guarda lo mismo que la de abajo (`correctQuoteRequestServicesFn`).
+  if (mode === 'classification') {
+    return (
+      <div className="space-y-4">
+        <p className="max-w-prose text-sm text-muted-foreground">
+          Rubros y servicios del pedido. Lo que guardes acá es lo que usa el despacho por WhatsApp de abajo para sugerir
+          talleres.
+        </p>
+        {classificationBlock}
+      </div>
+    )
+  }
+
+  return (
+    <Card className="mb-4">
+      <CardContent className="space-y-4 pt-6">
+        <div className="flex items-center justify-between">
+          <h2 className="font-heading text-base font-semibold">Derivar a un taller</h2>
+        </div>
+
+        {classificationBlock}
 
 
         {selectedCategorySlugs.length === 0 ? (

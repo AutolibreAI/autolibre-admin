@@ -8,7 +8,7 @@ import type { OtherOpenOutreach } from '~/lib/partner-outreach-chat'
  * pedidos despachados al MISMO taller que siguen vivos en el período del chat.
  * Sirve sólo para avisar «algunos mensajes pueden ser de ese pedido», porque el
  * hilo de WhatsApp es uno por número y el backend todavía no etiqueta cada
- * mensaje con su pedido (`docs/pedido-backend-chat-pedido-taller.md`).
+ * mensaje con su pedido (`docs/pedido-backend-chat-por-pedido.md`).
  *
  * Ninguna escritura, y nada más que estos campos. El guard (`to_regclass`) lo
  * hace quien llama (`partnerDispatchAvailability`). → `partner-dispatch.md`

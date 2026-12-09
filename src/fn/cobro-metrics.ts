@@ -13,6 +13,7 @@ import { packageRows } from '~/lib/partner-packages'
 import { listCobroQuoteRows } from '~/server/cobro-metrics.repo'
 import { sqlOne } from '~/server/db'
 import { loadFeeFacts } from '~/server/partner-fees.repo'
+import { quoteSpendAvailable } from '~/server/quote-spend.repo'
 import { adminMiddleware } from './middleware'
 
 /**
@@ -37,10 +38,11 @@ export type CobroMetricsData =
 export const getCobroMetricsFn = createServerFn({ method: 'GET' })
   .middleware([adminMiddleware])
   .handler(async (): Promise<CobroMetricsData> => {
-    const [facts, quotes, todayRow] = await Promise.all([
+    const [facts, quotes, todayRow, noChargeAvailable] = await Promise.all([
       loadFeeFacts(),
       listCobroQuoteRows(),
       sqlOne<{ d: string }>(`select to_char(now() at time zone 'America/Argentina/Buenos_Aires', 'YYYY-MM-DD') as d`),
+      quoteSpendAvailable(),
     ])
     if (!facts) return { available: false, reason: 'Falta la migración 038 (liquidaciones a proveedores) en esta base.' }
     if (!quotes) return { available: false, reason: 'Esta base no tiene la tabla de pedidos (quote_requests).' }
@@ -54,7 +56,7 @@ export const getCobroMetricsFn = createServerFn({ method: 'GET' })
     const byPeriod = Object.fromEntries(
       COBRO_PERIODS.map((p) => [
         p,
-        computeCobroMetrics({ quotes, jobs, partners, packages, today, range: periodRange(p, today, inicio), formatArs }),
+        computeCobroMetrics({ quotes, jobs, partners, packages, today, range: periodRange(p, today, inicio), formatArs, noChargeAvailable }),
       ]),
     ) as Record<CobroPeriod, CobroMetricsResult>
     return { available: true, today, inicio, byPeriod, packagesAvailable: packages !== null }

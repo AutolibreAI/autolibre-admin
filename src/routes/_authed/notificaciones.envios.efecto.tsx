@@ -229,7 +229,7 @@ function EffectRow({
         {saveError ? <p className="mt-1 text-xs text-destructive">No se pudo guardar el objetivo.</p> : null}
         {error ? <p className="mt-1 text-xs text-destructive">No pudimos calcularlo.</p> : null}
         {effect && !effect.available ? (
-          <p className="mt-1 text-xs text-muted-foreground">Esta base no tiene pedidos.</p>
+          <p className="mt-1 text-xs text-muted-foreground">{effect.unavailableReason ?? 'Esta base no tiene pedidos.'}</p>
         ) : null}
       </TableCell>
       <TableCell className="text-right tabular-nums">{formatInt(c.recipients)}</TableCell>
