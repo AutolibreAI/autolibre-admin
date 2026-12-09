@@ -5,9 +5,12 @@ import {
   QUOTE_NOT_HIRED_NOTE_MAX,
   QUOTE_NOT_HIRED_REASONS,
   QUOTE_NOT_HIRED_REASON_LABELS,
-  QUOTE_USER_OUTCOME_DECLARATIONS,
-  QUOTE_USER_OUTCOME_DECLARATION_LABELS,
+  QUOTE_RESOLUTION_CHOICE_LABELS,
+  QUOTE_RESOLVE_PARTIAL,
   actorLabel,
+  availableResolutionChoices,
+  initialResolutionChoice,
+  quoteResolutionPlan,
   canDeclareOutcomeOnBehalf,
   canSelectProposalOnBehalf,
   declareQuoteUserOutcomeOnBehalfSchema,
@@ -21,10 +24,25 @@ import {
   type QuoteUserFlowErrorAction,
   type QuoteUserFlowProvenance,
   type QuoteUserFlowStepProvenance,
-  type QuoteUserOutcomeDeclaration,
+  type QuoteResolutionChoice,
 } from '~/lib/quote-user-flow'
-import { formatPlainDay, quoteUserOutcomeLabel, readableQuoteRequestError, type QuoteRequestDetail } from '~/lib/quote-requests'
-import { declareQuoteUserOutcomeOnBehalfFn, selectQuoteProposalOnBehalfFn } from '~/fn/quote-user-flow'
+import {
+  OPEN_QUOTE_REQUEST_STATUSES,
+  OPERATOR_CLOSE_REASONS,
+  formatPlainDay,
+  quoteCloseReasonLabel,
+  quoteOutcomeLabel,
+  quoteUserOutcomeLabel,
+  readableQuoteRequestError,
+  type OperatorCloseReason,
+  type QuoteRequestDetail,
+} from '~/lib/quote-requests'
+import {
+  resolveQuoteRequestFn,
+  selectQuoteProposalOnBehalfFn,
+  type ResolveQuoteRequestInput,
+} from '~/fn/quote-user-flow'
+import { Chip } from '~/components/Filters'
 import { Button } from '~/components/ui/button'
 import { Card, CardContent } from '~/components/ui/card'
 import { Input } from '~/components/ui/input'
@@ -32,6 +50,9 @@ import { Textarea } from '~/components/ui/textarea'
 import { formatDateTime } from '~/lib/format'
 import { cn } from '~/lib/utils'
 import type { QuoteProposal } from '~/lib/quote-proposals'
+
+const isOpenQuoteStatus = (status: string) =>
+  (OPEN_QUOTE_REQUEST_STATUSES as ReadonlyArray<string>).includes(status)
 
 /**
  * «Completar en nombre de la persona» — el equipo la llama y carga desde la
@@ -291,7 +312,9 @@ export function QuoteUserOutcomeCard({
   selectedProposal: QuoteProposal | null
 }) {
   const hasAccount = d.userId !== null
+  const open = isOpenQuoteStatus(d.status)
   const declarable = canDeclareOutcomeOnBehalf(d)
+  const choices = availableResolutionChoices({ open, declarable })
 
   return (
     <Card className="mb-4">
@@ -299,12 +322,12 @@ export function QuoteUserOutcomeCard({
         <div>
           <h2 className="flex items-center gap-1.5 font-heading text-base font-semibold">
             <PhoneCall className="size-4 text-muted-foreground" aria-hidden />
-            ¿Fue al taller?
+            Resultado y cierre
           </h2>
           <p className="mt-0.5 max-w-prose text-sm text-muted-foreground">
-            {hasAccount
-              ? 'Lo que la persona declara en la app después de recibir propuestas. Si no lo hizo, llamala y cargalo acá en su nombre. La reseña del taller la deja ella sola, nunca el equipo.'
-              : 'Si la persona fue al taller después de recibir propuestas. Preguntale y cargalo acá en su nombre.'}
+            ¿Fue al taller? Lo que te dijo la persona se carga en su nombre y, en el mismo paso, cierra el pedido
+            {hasAccount ? ' (si ya lo declaró en la app, arranca con eso)' : ''}. «Todavía no fue» no cierra nada. La
+            reseña del taller la deja ella sola, nunca el equipo.
           </p>
         </div>
 
@@ -340,13 +363,21 @@ export function QuoteUserOutcomeCard({
           </div>
         </dl>
 
-        {declarable ? (
-          <DeclareOutcomeForm key={d.id} detail={d} provenance={provenance} selectedProposal={selectedProposal} />
+        {choices.length > 0 ? (
+          <ResolveForm
+            key={d.id}
+            detail={d}
+            provenance={provenance}
+            selectedProposal={selectedProposal}
+            open={open}
+            declarable={declarable}
+            choices={choices}
+          />
         ) : (
           <p className="text-xs leading-relaxed text-muted-foreground">
             {d.closeReasonCode === 'cancelled_by_user'
               ? 'La persona canceló el pedido desde la app: no hay resultado que declarar.'
-              : 'Todavía no se le respondió (falta «Respondido»): hasta entonces no hay nada que declarar.'}
+              : 'El pedido está cerrado y nunca se le respondió: no hay resultado que declarar.'}
           </p>
         )}
       </CardContent>
@@ -354,58 +385,80 @@ export function QuoteUserOutcomeCard({
   )
 }
 
-function DeclareOutcomeForm({
+type ResolveError = { text: string; action: QuoteUserFlowErrorAction }
+
+/** El error del paso unificado: declaración (backend), cierre (SP) o la mitad. */
+function readableResolveError(cause: unknown): ResolveError {
+  const raw = cause instanceof Error ? cause.message : String(cause)
+  const partial = raw.indexOf(QUOTE_RESOLVE_PARTIAL)
+  if (partial >= 0) {
+    const rest = new Error(raw.slice(partial + QUOTE_RESOLVE_PARTIAL.length))
+    return {
+      text: `Se guardó lo que dijo la persona, pero el pedido NO se cerró: ${readableQuoteRequestError(rest)} «Reintentar» sólo cierra.`,
+      action: 'retry',
+    }
+  }
+  const declare = readableDeclareOutcomeError(cause)
+  if (declare) return declare
+  return {
+    text: readableQuoteRequestError(cause),
+    action: raw.includes('INVALID_QUOTE_REQUEST_TRANSITION') || raw.includes('QUOTE_REQUEST_NOT_FOUND') ? 'reload' : 'fix',
+  }
+}
+
+function ResolveForm({
   detail: d,
   provenance,
   selectedProposal,
+  open,
+  declarable,
+  choices,
 }: {
   detail: QuoteRequestDetail
   provenance: QuoteUserFlowProvenance
   selectedProposal: QuoteProposal | null
+  open: boolean
+  declarable: boolean
+  choices: ReadonlyArray<QuoteResolutionChoice>
 }) {
   // Sin las columnas del motivo en la base (migración del backend aparte), el
   // formulario no los ofrece ni los manda: un backend viejo los rechazaría.
   const notHiredAvailable = provenance.available && provenance.notHired.available
-  // Lo cargado hoy, si ya dijo «No fue»: corregir arranca desde ahí, no en blanco
-  // (mandar vacío lo borra).
   const currentNotHired =
     d.userOutcome === 'not_hired' && provenance.available && provenance.notHired.available
       ? provenance.notHired
       : null
+  const currentPerformedOn = provenance.available ? provenance.outcome.performedOn : null
   const router = useRouter()
   const formId = useId()
-  const [open, setOpen] = useState(false)
-  const [outcome, setOutcome] = useState<QuoteUserOutcomeDeclaration | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [choice, setChoice] = useState<QuoteResolutionChoice | null>(null)
   const [performedOn, setPerformedOn] = useState('')
   const [notHiredReason, setNotHiredReason] = useState<QuoteNotHiredReason | ''>('')
   const [notHiredNote, setNotHiredNote] = useState('')
+  const [closeReason, setCloseReason] = useState<OperatorCloseReason | null>(null)
+  const [threadNote, setThreadNote] = useState('')
+  const [confirming, setConfirming] = useState(false)
   const [invalid, setInvalid] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  // El payload que salió: «Reintentar» reenvía ESTE, nunca lo rearma del formulario.
-  const [sent, setSent] = useState<DeclareQuoteUserOutcomeOnBehalfInput | null>(null)
-  const { error, setError, fail } = useFlowError()
+  const [done, setDone] = useState<string | null>(null)
+  // El payload que salió: «Reintentar» reenvía ESTE (o sólo su cierre, si la declaración ya entró).
+  const [sent, setSent] = useState<ResolveQuoteRequestInput | null>(null)
+  const [error, setError] = useState<ResolveError | null>(null)
   const inFlight = useRef(false)
 
   // Calculado al abrir (handler), no en el render: el "hoy" del SSR no es el del navegador.
   const [bounds, setBounds] = useState<{ min: string; max: string } | null>(null)
 
-  function start() {
-    setBounds(performedOnBounds(d.createdAt))
-    setOutcome(null)
-    setPerformedOn('')
-    setNotHiredReason('')
-    setNotHiredNote('')
-    setInvalid(null)
-    setError(null)
-    setSent(null)
-    setOpen(true)
-  }
+  const plan = choice ? quoteResolutionPlan(choice, { open, declarable }) : null
 
-  /** Elegir el resultado. Salir de «No fue» limpia motivo y observación; volver, recupera lo cargado. */
-  function choose(o: QuoteUserOutcomeDeclaration) {
-    setOutcome(o)
+  function choose(c: QuoteResolutionChoice) {
+    setChoice(c)
     setInvalid(null)
-    if (o === 'not_hired') {
+    setConfirming(false)
+    const next = quoteResolutionPlan(c, { open, declarable })
+    if (next.suggestedCloseReason) setCloseReason(next.suggestedCloseReason)
+    if (c === 'not_hired') {
       const known = (QUOTE_NOT_HIRED_REASONS as ReadonlyArray<string>).includes(currentNotHired?.reason ?? '')
       setNotHiredReason(known ? (currentNotHired?.reason as QuoteNotHiredReason) : '')
       setNotHiredNote(currentNotHired?.note ?? '')
@@ -415,59 +468,131 @@ function DeclareOutcomeForm({
     }
   }
 
-  async function send(payload: DeclareQuoteUserOutcomeOnBehalfInput) {
+  function start() {
+    setBounds(performedOnBounds(d.createdAt))
+    setPerformedOn(d.userOutcome === 'hired' && currentPerformedOn ? currentPerformedOn : '')
+    setCloseReason(null)
+    setThreadNote('')
+    setInvalid(null)
+    setError(null)
+    setDone(null)
+    setSent(null)
+    setConfirming(false)
+    setChoice(null)
+    const initial = initialResolutionChoice(d, choices)
+    if (initial) choose(initial)
+    setExpanded(true)
+  }
+
+  async function send(payload: ResolveQuoteRequestInput) {
     if (inFlight.current) return
     inFlight.current = true
     setBusy(true)
     setError(null)
     setSent(payload)
     try {
-      await declareQuoteUserOutcomeOnBehalfFn({ data: payload })
-      setOpen(false)
+      const result = await resolveQuoteRequestFn({ data: payload })
+      setExpanded(false)
       setSent(null)
+      setDone(
+        result.declared && result.closed
+          ? 'Se guardó lo que dijo la persona y se cerró el pedido.'
+          : result.closed
+            ? 'Pedido cerrado.'
+            : 'Se guardó lo que dijo la persona. El pedido sigue abierto.',
+      )
       await router.invalidate()
     } catch (cause) {
-      await fail(readableDeclareOutcomeError(cause), cause)
+      const readable = readableResolveError(cause)
+      setError(readable)
+      // La declaración ya entró: el reintento manda sólo el cierre.
+      if (cause instanceof Error && cause.message.includes(QUOTE_RESOLVE_PARTIAL))
+        setSent({ quoteRequestId: payload.quoteRequestId, close: payload.close })
+      if (readable.action === 'reload') void router.invalidate()
     } finally {
       inFlight.current = false
       setBusy(false)
+      setConfirming(false)
     }
+  }
+
+  function build(): ResolveQuoteRequestInput | null {
+    if (!choice || !plan) {
+      setInvalid('Elegí qué te dijo.')
+      return null
+    }
+    let declaration: DeclareQuoteUserOutcomeOnBehalfInput | undefined
+    if (plan.declare) {
+      if (choice === 'hired' && bounds && performedOn && (performedOn < bounds.min || performedOn > bounds.max)) {
+        setInvalid(`La fecha va del ${formatPlainDay(bounds.min)} (cuando entró el pedido) a hoy.`)
+        return null
+      }
+      const parsed = declareQuoteUserOutcomeOnBehalfSchema.safeParse({
+        quoteRequestId: d.id,
+        outcome: choice,
+        ...(choice === 'hired' && performedOn ? { performedOn } : {}),
+        // Con «No fue» viajan SIEMPRE los dos (null = sin motivo / sin observación),
+        // así corregir sin motivo borra el anterior. Con los otros, nunca.
+        ...(choice === 'not_hired' && notHiredAvailable
+          ? { notHiredReason: notHiredReason || null, notHiredNote: notHiredNote.trim() || null }
+          : {}),
+      })
+      if (!parsed.success) {
+        setInvalid(parsed.error.issues[0]?.message ?? 'Revisá los datos.')
+        return null
+      }
+      declaration = parsed.data
+    }
+    let close: ResolveQuoteRequestInput['close']
+    if (plan.close) {
+      if (!closeReason) {
+        setInvalid('Elegí el motivo del cierre.')
+        return null
+      }
+      close = {
+        quoteRequestId: d.id,
+        closeReasonCode: closeReason,
+        outcome: plan.operatorOutcome ?? undefined,
+        // Una nota interna es UN renglón (`parseInternalNotes` parte por línea).
+        internalNote: threadNote.trim().replace(/\s+/g, ' ') || undefined,
+      }
+    }
+    setInvalid(null)
+    return { quoteRequestId: d.id, declaration, close }
   }
 
   function submit() {
-    if (!outcome) {
-      setInvalid('Elegí qué te dijo.')
+    const payload = build()
+    if (!payload) return
+    // Cerrar es definitivo: se confirma con el resumen a la vista.
+    if (payload.close && !confirming) {
+      setConfirming(true)
       return
     }
-    if (outcome === 'hired' && bounds && performedOn && (performedOn < bounds.min || performedOn > bounds.max)) {
-      setInvalid(`La fecha va del ${formatPlainDay(bounds.min)} (cuando entró el pedido) a hoy.`)
-      return
-    }
-    const parsed = declareQuoteUserOutcomeOnBehalfSchema.safeParse({
-      quoteRequestId: d.id,
-      outcome,
-      ...(outcome === 'hired' && performedOn ? { performedOn } : {}),
-      // Con «No fue» viajan SIEMPRE los dos (null = sin motivo / sin observación),
-      // así corregir sin motivo borra el anterior. Con los otros, nunca.
-      ...(outcome === 'not_hired' && notHiredAvailable
-        ? { notHiredReason: notHiredReason || null, notHiredNote: notHiredNote.trim() || null }
-        : {}),
-    })
-    if (!parsed.success) {
-      setInvalid(parsed.error.issues[0]?.message ?? 'Revisá los datos.')
-      return
-    }
-    setInvalid(null)
-    void send(parsed.data)
+    void send(payload)
   }
 
-  if (!open)
+  if (!expanded)
     return (
-      <Button type="button" size="sm" variant="outline" onClick={start} className="gap-1.5">
-        <PhoneCall className="size-3.5" aria-hidden />
-        {d.userOutcome ? 'Corregir lo que declaró' : 'Declarar si fue'}
-      </Button>
+      <div className="space-y-2">
+        <Button type="button" size="sm" variant="outline" onClick={start} className="gap-1.5">
+          <PhoneCall className="size-3.5" aria-hidden />
+          {open ? 'Cargar resultado y cerrar…' : d.userOutcome ? 'Corregir lo que declaró' : 'Declarar si fue'}
+        </Button>
+        {!open ? (
+          <p className="text-xs text-muted-foreground">El pedido ya está cerrado: esto sólo carga lo que dijo la persona.</p>
+        ) : null}
+        {done ? (
+          <p role="status" className="text-xs text-status-green">
+            {done}
+          </p>
+        ) : null}
+        {error ? <ErrorText>{error.text}</ErrorText> : null}
+      </div>
     )
+
+  const willDeclare = plan?.declare ?? false
+  const willClose = plan?.close ?? false
 
   return (
     <div className="space-y-3 rounded-md border border-border p-3">
@@ -478,107 +603,152 @@ function DeclareOutcomeForm({
             elegida).{' '}
           </>
         ) : (
-          'No hay propuesta elegida. Si fue a un taller que no estaba entre las propuestas, contalo en una nota interna. '
+          'No hay propuesta elegida. Si fue a un taller que no estaba entre las propuestas, contalo en la nota. '
         )}
-        Queda cargado por el equipo, a tu nombre.
+        Queda cargado a tu nombre.
       </p>
 
-      <fieldset>
-        <legend className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-          ¿Qué te dijo?
-        </legend>
-        <div className="flex flex-wrap gap-2" role="radiogroup">
-          {QUOTE_USER_OUTCOME_DECLARATIONS.map((o) => (
-            <Button
-              key={o}
-              type="button"
-              size="sm"
-              role="radio"
-              aria-checked={outcome === o}
-              variant={outcome === o ? 'default' : 'outline'}
-              disabled={busy}
-              onClick={() => choose(o)}
-            >
-              {QUOTE_USER_OUTCOME_DECLARATION_LABELS[o]}
-            </Button>
-          ))}
-        </div>
-      </fieldset>
-
-      {outcome === 'hired' && bounds ? (
+      <fieldset disabled={busy || confirming} className="space-y-3 disabled:opacity-60">
         <div>
-          <label htmlFor={`${formId}-performed-on`} className="mb-1 block text-xs font-medium text-muted-foreground">
-            ¿Qué día se hizo el trabajo? (obligatorio)
-          </label>
-          <Input
-            id={`${formId}-performed-on`}
-            type="date"
-            required
-            min={bounds.min}
-            max={bounds.max}
-            value={performedOn}
-            disabled={busy}
-            onChange={(e) => {
-              setPerformedOn(e.target.value)
-              setInvalid(null)
-            }}
-            className="w-44"
-          />
-          <p className="mt-1 text-xs text-muted-foreground">
-            La fecha real, no la de hoy: del {formatPlainDay(bounds.min)} a hoy.
-          </p>
-        </div>
-      ) : null}
-
-      {outcome === 'not_hired' && notHiredAvailable ? (
-        <div className="space-y-3">
-          <div>
-            <label htmlFor={`${formId}-not-hired-reason`} className="mb-1 block text-xs font-medium text-muted-foreground">
-              ¿Por qué no fue? (opcional)
-            </label>
-            <select
-              id={`${formId}-not-hired-reason`}
-              value={notHiredReason}
-              disabled={busy}
-              onChange={(e) => {
-                setNotHiredReason(e.target.value as QuoteNotHiredReason | '')
-                setInvalid(null)
-              }}
-              className="h-8 w-full max-w-xs rounded-md border border-input bg-background px-2 text-sm"
-            >
-              <option value="">Sin motivo</option>
-              {QUOTE_NOT_HIRED_REASONS.map((r) => (
-                <option key={r} value={r}>
-                  {QUOTE_NOT_HIRED_REASON_LABELS[r]}
-                </option>
-              ))}
-            </select>
+          <legend className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">¿Qué te dijo?</legend>
+          <div className="flex flex-wrap gap-2" role="radiogroup">
+            {choices.map((c) => (
+              <Button
+                key={c}
+                type="button"
+                size="sm"
+                role="radio"
+                aria-checked={choice === c}
+                variant={choice === c ? 'default' : 'outline'}
+                onClick={() => choose(c)}
+              >
+                {QUOTE_RESOLUTION_CHOICE_LABELS[c]}
+              </Button>
+            ))}
           </div>
+          {open && !declarable && (choice === 'hired' || choice === 'not_hired') ? (
+            <p className="mt-1 text-xs text-status-yellow">
+              El pedido nunca se marcó respondido: se cierra con este resultado, pero no se puede declarar en nombre de
+              la persona.
+            </p>
+          ) : null}
+        </div>
+
+        {choice === 'hired' && willDeclare && bounds ? (
           <div>
-            <label htmlFor={`${formId}-not-hired-note`} className="mb-1 block text-xs font-medium text-muted-foreground">
-              Observación (opcional)
+            <label htmlFor={`${formId}-performed-on`} className="mb-1 block text-xs font-medium text-muted-foreground">
+              ¿Qué día se hizo el trabajo? (obligatorio)
             </label>
-            <Textarea
-              id={`${formId}-not-hired-note`}
-              value={notHiredNote}
-              maxLength={QUOTE_NOT_HIRED_NOTE_MAX}
-              rows={3}
-              disabled={busy}
+            <Input
+              id={`${formId}-performed-on`}
+              type="date"
+              required
+              min={bounds.min}
+              max={bounds.max}
+              value={performedOn}
               onChange={(e) => {
-                setNotHiredNote(e.target.value)
+                setPerformedOn(e.target.value)
                 setInvalid(null)
               }}
-              className="text-sm"
+              className="w-44"
             />
-            <p className="mt-1 text-right text-xs text-muted-foreground">
-              {notHiredNote.trim().length}/{QUOTE_NOT_HIRED_NOTE_MAX}
+            <p className="mt-1 text-xs text-muted-foreground">
+              La fecha real, no la de hoy: del {formatPlainDay(bounds.min)} a hoy.
             </p>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+
+        {choice === 'not_hired' && willDeclare && notHiredAvailable ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor={`${formId}-not-hired-reason`} className="mb-1 block text-xs font-medium text-muted-foreground">
+                ¿Por qué no fue? (opcional)
+              </label>
+              <select
+                id={`${formId}-not-hired-reason`}
+                value={notHiredReason}
+                onChange={(e) => {
+                  setNotHiredReason(e.target.value as QuoteNotHiredReason | '')
+                  setInvalid(null)
+                }}
+                className="h-8 w-full max-w-xs rounded-md border border-input bg-background px-2 text-sm"
+              >
+                <option value="">Sin motivo</option>
+                {QUOTE_NOT_HIRED_REASONS.map((r) => (
+                  <option key={r} value={r}>
+                    {QUOTE_NOT_HIRED_REASON_LABELS[r]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor={`${formId}-not-hired-note`} className="mb-1 block text-xs font-medium text-muted-foreground">
+                Observación (opcional)
+              </label>
+              <Textarea
+                id={`${formId}-not-hired-note`}
+                value={notHiredNote}
+                maxLength={QUOTE_NOT_HIRED_NOTE_MAX}
+                rows={2}
+                onChange={(e) => {
+                  setNotHiredNote(e.target.value)
+                  setInvalid(null)
+                }}
+                className="text-sm"
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {willClose ? (
+          <>
+            <div>
+              <p className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Motivo del cierre</p>
+              <div className="flex flex-wrap gap-2">
+                {OPERATOR_CLOSE_REASONS.map((r) => (
+                  <Chip key={r} active={closeReason === r} onClick={() => setCloseReason(r)}>
+                    {quoteCloseReasonLabel(r)}
+                  </Chip>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label htmlFor={`${formId}-thread-note`} className="mb-1 block text-xs font-medium text-muted-foreground">
+                Nota para el hilo (opcional) — la persona nunca la ve
+              </label>
+              <Textarea
+                id={`${formId}-thread-note`}
+                value={threadNote}
+                maxLength={2000}
+                rows={2}
+                onChange={(e) => setThreadNote(e.target.value)}
+                className="text-xs"
+              />
+            </div>
+          </>
+        ) : null}
+      </fieldset>
 
       {invalid ? <ErrorText>{invalid}</ErrorText> : null}
       {error ? <ErrorText>{error.text}</ErrorText> : null}
+
+      {confirming && choice && plan ? (
+        <div className="rounded-md border border-status-yellow/30 bg-status-yellow-bg p-3">
+          <p className="text-xs leading-relaxed text-status-yellow">
+            {willDeclare ? (
+              <>
+                Se carga en nombre de la persona: <strong>{QUOTE_RESOLUTION_CHOICE_LABELS[choice]}</strong>. Después se
+                cierra
+              </>
+            ) : (
+              'Se cierra'
+            )}{' '}
+            el pedido, y es definitivo: no se reabre y no admite más notas. Motivo:{' '}
+            <strong>{closeReason ? quoteCloseReasonLabel(closeReason) : '—'}</strong> · Resultado:{' '}
+            <strong>{plan.operatorOutcome ? quoteOutcomeLabel(plan.operatorOutcome) : 'Sin preguntar'}</strong>.
+          </p>
+        </div>
+      ) : null}
 
       <div className="flex flex-wrap gap-2">
         {error?.action === 'retry' && sent ? (
@@ -587,11 +757,27 @@ function DeclareOutcomeForm({
           </Button>
         ) : (
           <Button type="button" size="sm" disabled={busy || error?.action === 'reload'} onClick={submit}>
-            {busy ? 'Guardando…' : 'Guardar'}
+            {busy
+              ? 'Guardando…'
+              : confirming
+                ? willDeclare
+                  ? 'Sí, guardar y cerrar'
+                  : 'Sí, cerrar pedido'
+                : willClose
+                  ? willDeclare
+                    ? 'Guardar y cerrar…'
+                    : 'Cerrar pedido…'
+                  : 'Guardar'}
           </Button>
         )}
-        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
-          Cancelar
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={busy}
+          onClick={() => (confirming ? setConfirming(false) : setExpanded(false))}
+        >
+          {confirming ? 'Volver' : 'Cancelar'}
         </Button>
       </div>
     </div>

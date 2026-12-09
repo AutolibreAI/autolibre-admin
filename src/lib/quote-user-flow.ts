@@ -86,6 +86,78 @@ export const QUOTE_USER_OUTCOME_DECLARATION_LABELS: Record<QuoteUserOutcomeDecla
   pending: 'Todavía no',
 }
 
+/**
+ * «Resultado y cierre» (2026-12-09): declarar si fue y cerrar el pedido son UN
+ * solo paso en la ficha. Lo que el operador elige decide las dos escrituras:
+ *
+ * | Elección       | Declara en nombre de la persona | Cierra el pedido | Resultado (operador) | Motivo sugerido     |
+ * |----------------|---------------------------------|------------------|----------------------|---------------------|
+ * | Fue            | `hired` (+ fecha)               | sí               | `hired`              | `resolved`          |
+ * | No fue         | `not_hired` (+ motivo)          | sí               | `not_hired`          | `resolved`          |
+ * | Todavía no fue | `pending`                       | NO               | —                    | —                   |
+ * | No contestó    | no                              | sí               | `no_response`        | `no_user_response`  |
+ * | Sin preguntar  | no                              | sí               | sin dato             | (elegirlo)          |
+ *
+ * Declarar necesita respuesta del equipo (`canDeclareOutcomeOnBehalf`); sin
+ * ella, «Fue» y «No fue» cierran igual con el resultado del operador. Con el
+ * pedido ya cerrado sólo se declara (o se corrige lo declarado).
+ */
+export const QUOTE_RESOLUTION_CHOICES = ['hired', 'not_hired', 'pending', 'no_response', 'unknown'] as const
+export type QuoteResolutionChoice = (typeof QUOTE_RESOLUTION_CHOICES)[number]
+
+export const QUOTE_RESOLUTION_CHOICE_LABELS: Record<QuoteResolutionChoice, string> = {
+  hired: 'Fue',
+  not_hired: 'No fue',
+  pending: 'Todavía no fue',
+  no_response: 'No contestó',
+  unknown: 'Sin preguntar',
+}
+
+export interface QuoteResolutionPlan {
+  /** Se manda la declaración en nombre de la persona. */
+  declare: boolean
+  /** Se cierra el pedido. */
+  close: boolean
+  /** `quote_requests.outcome` del cierre. `null` = «Sin preguntar». */
+  operatorOutcome: 'hired' | 'not_hired' | 'no_response' | null
+  /** Motivo de cierre sugerido al elegir; `null` = que lo elija el operador. */
+  suggestedCloseReason: 'resolved' | 'no_user_response' | null
+}
+
+export function quoteResolutionPlan(
+  choice: QuoteResolutionChoice,
+  ctx: { open: boolean; declarable: boolean },
+): QuoteResolutionPlan {
+  const declares = choice === 'hired' || choice === 'not_hired' || choice === 'pending'
+  const operatorOutcome = choice === 'hired' || choice === 'not_hired' || choice === 'no_response' ? choice : null
+  return {
+    declare: declares && ctx.declarable,
+    close: ctx.open && choice !== 'pending',
+    operatorOutcome,
+    suggestedCloseReason:
+      choice === 'hired' || choice === 'not_hired' ? 'resolved' : choice === 'no_response' ? 'no_user_response' : null,
+  }
+}
+
+/** Qué opciones se ofrecen: abierto, todas (menos «Todavía no fue» si no se puede declarar); cerrado, sólo las que declaran. */
+export function availableResolutionChoices(ctx: { open: boolean; declarable: boolean }): Array<QuoteResolutionChoice> {
+  if (!ctx.open) return ctx.declarable ? ['hired', 'not_hired', 'pending'] : []
+  return QUOTE_RESOLUTION_CHOICES.filter((c) => c !== 'pending' || ctx.declarable)
+}
+
+/** Con qué opción arranca el formulario: lo que ya declaró la persona, si no el resultado del operador. */
+export function initialResolutionChoice(
+  f: { userOutcome: string | null; outcome: string | null },
+  available: ReadonlyArray<QuoteResolutionChoice>,
+): QuoteResolutionChoice | null {
+  const candidates = [f.userOutcome, f.outcome]
+  for (const c of candidates) if (c && (available as ReadonlyArray<string>).includes(c)) return c as QuoteResolutionChoice
+  return null
+}
+
+/** Sentinela: la declaración se guardó y el cierre falló. Lo que sigue es el error del cierre. */
+export const QUOTE_RESOLVE_PARTIAL = 'QUOTE_RESOLVE_PARTIAL:'
+
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 
 /**

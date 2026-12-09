@@ -55,6 +55,7 @@ export const AUDIENCE_FIELD_KEYS = [
   'scansTotal',
   'chats',
   'maintenanceUpcoming',
+  'maintenanceDone',
   // Documentos cargados
   'insurances',
   'inspections',
@@ -155,6 +156,12 @@ export const AUDIENCE_FIELDS: Record<AudienceFieldKey, AudienceFieldDef> = {
     group: 'Uso de la app',
     kind: 'count',
     hint: 'Ocurrencias sin fecha de realizado y no archivadas.',
+  },
+  maintenanceDone: {
+    label: 'Mantenimientos realizados',
+    group: 'Uso de la app',
+    kind: 'count',
+    hint: 'Ocurrencias no archivadas con fecha de realizado (las que la persona marcó como hechas). En los envíos programados necesita la migración 050.',
   },
 
   insurances: {

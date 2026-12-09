@@ -58,6 +58,8 @@ export const EFFECT_ACTIONS = [
   'chat',
   'maintenance',
   'push_token',
+  'odometer',
+  'fines_claim',
 ] as const
 export type EffectAction = (typeof EFFECT_ACTIONS)[number]
 
@@ -74,7 +76,21 @@ export const EFFECT_ACTION_LABELS: Record<EffectAction, string> = {
   chat: 'Hablar con el asistente',
   maintenance: 'Registrar un mantenimiento',
   push_token: 'Registrar un dispositivo',
+  odometer: 'Actualizar kilometraje',
+  fines_claim: 'Tocar «Reclamar multas»',
 }
+
+/**
+ * «Tocar Reclamar multas» no queda en Postgres: lo mide PostHog (2026-12-09).
+ * El server del admin consulta los eventos por API (`~/server/posthog-events`)
+ * con el `distinct_id` = id de usuario de AutoLibre. Sin las variables de
+ * PostHog, la acción dice que falta el dato.
+ */
+export const POSTHOG_FINES_CLAIM_EVENTS = {
+  ctaOpened: 'promotion_cta_opened',
+  ctaSurfaces: ['fines', 'pedido_fines', 'help_search_fines'],
+  whatsappOpened: 'fines_claim_whatsapp_opened',
+} as const
 
 export const EFFECT_WINDOWS = [
   { key: 'h24', label: '24 h', hours: 24 },
@@ -109,8 +125,10 @@ export interface NotificationEffect {
   baseline: Record<EffectWindowKey, EffectBaseline>
   /** Canales de las filas del envío (`notification_channel`). */
   channels: Array<string>
-  /** `false` si la acción es «Crear pedido» y la base no tiene `quote_requests`. */
+  /** `false` si la acción no se puede medir en esta base (sin `quote_requests`, sin PostHog…). */
   available: boolean
+  /** Por qué no se puede medir, para la pantalla. */
+  unavailableReason?: string
 }
 
 export function rate(n: number, d: number): number | null {
@@ -144,4 +162,49 @@ const CHANNEL_LABELS: Record<string, string> = { push: 'Push', email: 'Mail', sm
 
 export function effectChannelLabel(channels: ReadonlyArray<string>): string {
   return channels.length === 0 ? '—' : channels.map((c) => CHANNEL_LABELS[c] ?? c).join(' · ')
+}
+
+/**
+ * El MISMO cálculo que hace `notificationEffect` en SQL, en JS, para las
+ * acciones cuyos eventos no están en Postgres (PostHog). Si cambia uno, cambia
+ * el otro: `tests/notification-effect.test.ts` fija los casos.
+ */
+export function effectFromEvents(
+  recipients: ReadonlyArray<{ userId: string; channel: string | null; ref: string; userCreatedAt: string }>,
+  eventsByUser: ReadonlyMap<string, ReadonlyArray<string>>,
+): NotificationEffect {
+  const H = 3_600_000
+  let existed = 0
+  let eligible = 0
+  const converted = { h24: 0, h72: 0, d7: 0 } as Record<EffectWindowKey, number>
+  const baseline = {
+    h24: { eligible: 0, converted: 0 },
+    h72: { eligible: 0, converted: 0 },
+    d7: { eligible: 0, converted: 0 },
+  } as Record<EffectWindowKey, EffectBaseline>
+  const channels = new Set<string>()
+  for (const r of recipients) {
+    if (r.channel) channels.add(r.channel)
+    const ref = Date.parse(r.ref)
+    const created = Date.parse(r.userCreatedAt)
+    const ts = (eventsByUser.get(r.userId.toLowerCase()) ?? []).map((t) => Date.parse(t))
+    const had = ts.some((t) => t <= ref)
+    const after = ts.filter((t) => t > ref)
+    const firstAfter = after.length > 0 ? Math.min(...after) : null
+    if (created < ref) {
+      existed++
+      if (!had) {
+        eligible++
+        for (const w of EFFECT_WINDOWS) if (firstAfter !== null && firstAfter <= ref + w.hours * H) converted[w.key]++
+      }
+    }
+    for (const w of EFFECT_WINDOWS) {
+      const start = ref - w.hours * H
+      if (created < start && !ts.some((t) => t <= start)) {
+        baseline[w.key].eligible++
+        if (ts.some((t) => t > start && t <= ref)) baseline[w.key].converted++
+      }
+    }
+  }
+  return { reached: recipients.length, existed, eligible, converted, baseline, channels: [...channels].sort(), available: true }
 }

@@ -11,6 +11,7 @@ import {
   type NotificationScheduleRecurrence,
 } from '~/lib/notification-schedules'
 import { BROADCAST_BODY_MAX, BROADCAST_TITLE_MAX } from '~/lib/notifications'
+import { cn } from '~/lib/utils'
 import type { AudienceCondition } from '~/lib/audience'
 import { AudienceBuilder } from '~/components/AudienceBuilder'
 import { Chip } from '~/components/Filters'
@@ -91,9 +92,19 @@ export function ScheduleForm({
       </section>
 
       <section className="space-y-1.5">
-        <label htmlFor="sf-title" className={LABEL_CLASS}>
-          Título del push
-        </label>
+        <div className="flex items-baseline justify-between">
+          <label htmlFor="sf-title" className={LABEL_CLASS}>
+            Título del push
+          </label>
+          <span
+            className={cn(
+              'text-xs tabular-nums',
+              values.title.trim().length >= BROADCAST_TITLE_MAX ? 'text-status-yellow' : 'text-muted-foreground',
+            )}
+          >
+            {values.title.trim().length} / {BROADCAST_TITLE_MAX}
+          </span>
+        </div>
         <Input
           id="sf-title"
           value={values.title}
@@ -105,9 +116,19 @@ export function ScheduleForm({
       </section>
 
       <section className="space-y-1.5">
-        <label htmlFor="sf-body" className={LABEL_CLASS}>
-          Mensaje
-        </label>
+        <div className="flex items-baseline justify-between">
+          <label htmlFor="sf-body" className={LABEL_CLASS}>
+            Mensaje
+          </label>
+          <span
+            className={cn(
+              'text-xs tabular-nums',
+              values.body.trim().length >= BROADCAST_BODY_MAX ? 'text-status-yellow' : 'text-muted-foreground',
+            )}
+          >
+            {values.body.trim().length} / {BROADCAST_BODY_MAX}
+          </span>
+        </div>
         <Textarea
           id="sf-body"
           value={values.body}

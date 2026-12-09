@@ -39,6 +39,8 @@ export interface CobroQuoteRow {
   outcome: string | null
   userOutcome: string | null
   closeReason: string | null
+  /** «Fue y no gastó» (051): `true` no gastó, `false` gastó, `null` no se cargó. */
+  noCharge?: boolean | null
 }
 
 export interface PeriodRange {
@@ -119,8 +121,11 @@ export function computeCobroMetrics(input: {
   today: string
   range: PeriodRange
   formatArs: (n: number) => string
+  /** La base tiene la 051 (`ops.quote_request_spend`). */
+  noChargeAvailable?: boolean
 }): CobroMetricsResult {
   const { quotes, jobs, partners, packages, today, range, formatArs } = input
+  const noChargeAvailable = input.noChargeAvailable ?? false
   const name = (id: string) => partners.get(id)?.name ?? 'Proveedor borrado'
 
   // ── Pedidos del período (por día de creación) ─────────────────────────────
@@ -208,17 +213,7 @@ export function computeCobroMetrics(input: {
       how:
         'Trabajos confirmados del período (día del trabajo) en los que la persona y el equipo dicen cosas distintas (uno «fue», el otro «no fue»): la vista «En disputa» de Liquidaciones, sobre todos los trabajos confirmados.',
     },
-    {
-      key: 'no_gasto',
-      title: 'Fueron al taller y no gastaron (revisión sin cargo)',
-      value: null,
-      detail: null,
-      target: 'menos del 30 %, sobre 20 casos cerrados',
-      ok: null,
-      how: 'Autos que fueron al taller y salieron sin gastar, sobre los trabajos confirmados cerrados.',
-      noDataReason:
-        'No se registra: el cierre de un pedido no guarda si la persona gastó o no (ni el monto real). → docs/pedido-backend-metricas-cobro-por-auto.md',
-    },
+    noChargeMetric(qs, noChargeAvailable),
     {
       key: 'precio_rubro',
       title: 'Precio por rubro aceptado (lavaderos, gomerías y similares)',
@@ -291,5 +286,35 @@ export function computeCobroMetrics(input: {
       purchasedOn: p.purchasedOn,
       expiresOn: p.expiresOn,
     })),
+  }
+}
+
+/** Casos cerrados que hacen falta para que «fue y no gastó» se lea contra el objetivo. */
+export const NO_CHARGE_MIN_CASES = 20
+
+/**
+ * «Fueron al taller y no gastaron»: de los pedidos del período donde la persona
+ * fue (según ella o el equipo) y el equipo cargó si gastó (051), cuántos no.
+ */
+export function noChargeMetric(qs: ReadonlyArray<CobroQuoteRow>, available: boolean): CobroMetric {
+  const base = {
+    key: 'no_gasto',
+    title: 'Fueron al taller y no gastaron (revisión sin cargo)',
+    target: 'menos del 30 %, sobre 20 casos cerrados',
+    how: 'Pedidos del período donde la persona fue al taller (según ella o el equipo) y se cargó en la ficha si gastó («¿Gastó en el taller?»): cuántos no gastaron, sobre los cargados.',
+  }
+  if (!available) {
+    return { ...base, value: null, detail: null, ok: null, noDataReason: 'Falta aplicar la migración 051 (ops.quote_request_spend): todavía no se carga en la ficha.' }
+  }
+  const went = qs.filter((q) => q.outcome === 'hired' || q.userOutcome === 'hired')
+  const loaded = went.filter((q) => q.noCharge === true || q.noCharge === false)
+  const noCharge = loaded.filter((q) => q.noCharge === true).length
+  const p = loaded.length > 0 ? (noCharge / loaded.length) * 100 : null
+  return {
+    ...base,
+    value: p === null ? null : `${Math.round(p)} %`,
+    detail: `${noCharge} de ${loaded.length} cargados · ${went.length - loaded.length} fueron y falta cargar si gastaron`,
+    ok: p === null || loaded.length < NO_CHARGE_MIN_CASES ? null : p < 30,
+    ...(loaded.length === 0 ? { noDataReason: 'Falta el dato: ningún pedido del período tiene cargado si gastó (ficha del pedido › «¿Gastó en el taller?»).' } : {}),
   }
 }

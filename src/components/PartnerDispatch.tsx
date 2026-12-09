@@ -21,7 +21,6 @@ import {
   messageDirectionLabel,
   messageKindLabel,
   outreachStatusLabel,
-  outreachStatusTone,
   piiKindLabel,
   readablePartnerDispatchError,
   readinessReasonLabel,
@@ -33,6 +32,16 @@ import {
   type OutreachRow,
   type OutreachTone,
   type PartnerDispatchResult,
+  DISPATCHED_STATES,
+  DISPATCHED_STATE_LABELS,
+  DISPATCHED_STATE_TONES,
+  OUTREACH_DECLINE_AVAILABLE,
+  OUTREACH_DECLINE_REASONS,
+  OUTREACH_DECLINE_REASON_LABELS,
+  dispatchedState,
+  sortDispatched,
+  type DispatchedState,
+  type OutreachDeclineReason,
 } from '~/lib/partner-dispatch'
 import { isDirectedQuote, requestedPartnerNames, type QuoteRequestDetail } from '~/lib/quote-requests'
 import { Button } from '~/components/ui/button'
@@ -94,6 +103,7 @@ export function PartnerDispatch({
   data,
   facts,
   detail,
+  proposalPartnerIds,
 }: {
   quoteRequestId: string
   publicNumber: number
@@ -101,7 +111,10 @@ export function PartnerDispatch({
   facts: DispatchPartnerFactsResult | null
   /** Sólo para saber si es un pedido dirigido: cambia la pista de `missing_location`. */
   detail: Pick<QuoteRequestDetail, 'requestedPartners'>
+  /** Partners con una propuesta ACTIVA cargada en este pedido: su fila dice «Propuesta cargada». */
+  proposalPartnerIds?: ReadonlyArray<string>
 }) {
+  const proposalIds = new Set((proposalPartnerIds ?? []).map((id) => id.toLowerCase()))
   const directedTo = isDirectedQuote(detail) ? requestedPartnerNames(detail) : null
   const router = useRouter()
   const [refreshing, setRefreshing] = useState(false)
@@ -171,19 +184,22 @@ export function PartnerDispatch({
 
             <section className="space-y-2 border-t border-border pt-4">
               <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Seguimiento{data.outreach.ok && data.outreach.data.length > 0 ? ` (${formatInt(data.outreach.data.length)})` : ''}
+                Talleres despachados{data.outreach.ok && data.outreach.data.length > 0 ? ` (${formatInt(data.outreach.data.length)})` : ''}
               </h3>
               {data.outreach.ok ? (
                 data.outreach.data.length === 0 ? (
                   <p className="text-sm text-muted-foreground">Todavía no se despachó este pedido.</p>
                 ) : (
-                  <ul className="space-y-2">
-                    {data.outreach.data.map((row) => (
-                      <li key={row.id}>
-                        <OutreachBlock row={row} />
-                      </li>
-                    ))}
-                  </ul>
+                  <>
+                    <DispatchedSummary rows={data.outreach.data} proposalIds={proposalIds} />
+                    <ul className="space-y-2">
+                      {sortDispatched(data.outreach.data, proposalIds).map((row) => (
+                        <li key={row.id}>
+                          <OutreachBlock row={row} state={dispatchedState(row, proposalIds)} />
+                        </li>
+                      ))}
+                    </ul>
+                  </>
                 )
               ) : (
                 <ErrorBlock error={data.outreach.error} what="el seguimiento" />
@@ -520,10 +536,12 @@ function DraftSection({
       </section>
 
       {draft.otherPartners.length > 0 ? (
-        <section className="space-y-2">
-          <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+        // Plegado por default (2026-12-09): son todos los demás activos y alargaban la ficha.
+        // Buscando por nombre se abre solo, para que el resultado se vea.
+        <details className="space-y-2" open={searching || undefined}>
+          <summary className="cursor-pointer select-none text-xs font-medium uppercase tracking-wider text-muted-foreground hover:text-foreground">
             Otros talleres ({formatInt(rows.others.length)})
-          </h3>
+          </summary>
           <p className="text-xs leading-relaxed text-muted-foreground">
             Activos, fuera de los 5 km, sin el rubro pedido o sin ubicación, del más cercano al más lejano. Se pueden
             elegir igual que los sugeridos.
@@ -548,7 +566,7 @@ function DraftSection({
               ))}
             </ul>
           )}
-        </section>
+        </details>
       ) : null}
 
       {searching && rows.excludedMatches.length > 0 ? (
@@ -833,7 +851,74 @@ function ReplyIndicator({ row }: { row: OutreachRow }) {
   )
 }
 
-function OutreachBlock({ row }: { row: OutreachRow }) {
+function DispatchedSummary({ rows, proposalIds }: { rows: Array<OutreachRow>; proposalIds: ReadonlySet<string> }) {
+  const counts = new Map<DispatchedState, number>()
+  for (const r of rows) {
+    const st = dispatchedState(r, proposalIds)
+    counts.set(st, (counts.get(st) ?? 0) + 1)
+  }
+  return (
+    <p className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+      {DISPATCHED_STATES.filter((st) => counts.has(st)).map((st) => (
+        <span key={st}>
+          {DISPATCHED_STATE_LABELS[st]}:{' '}
+          <span className="font-medium tabular-nums text-foreground">{formatInt(counts.get(st) ?? 0)}</span>
+        </span>
+      ))}
+    </p>
+  )
+}
+
+/**
+ * «No lo toma»: el taller respondió (incluso «Sí, me interesa») y después no lo
+ * hace. Hoy el backend no tiene cómo pasar el contacto a `declined` desde el
+ * admin, así que el botón está DESHABILITADO con el motivo en el tooltip.
+ * Cuando exista el endpoint, `OUTREACH_DECLINE_AVAILABLE` pasa a `true` y se
+ * cablea el POST con el motivo. → `docs/pedido-backend-outreach-declined.md`
+ */
+function DeclineButton({ row }: { row: OutreachRow }) {
+  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState<OutreachDeclineReason | ''>('')
+  if (row.status === 'declined' || row.status === 'cancelled') return null
+  const disabledReason =
+    'Todavía no se puede guardar: el backend no tiene un endpoint para marcar que el taller no lo toma (docs/pedido-backend-outreach-declined.md).'
+  if (!OUTREACH_DECLINE_AVAILABLE) {
+    return (
+      <span title={disabledReason} className="inline-flex">
+        <Button type="button" size="sm" variant="outline" disabled className="h-6 px-2 text-xs">
+          No lo toma
+        </Button>
+        <span className="sr-only">{disabledReason}</span>
+      </span>
+    )
+  }
+  return open ? (
+    <span className="inline-flex items-center gap-1.5">
+      <select
+        aria-label="Motivo (opcional)"
+        value={reason}
+        onChange={(e) => setReason(e.currentTarget.value as OutreachDeclineReason | '')}
+        className="h-6 rounded-md border border-border bg-card px-1 text-xs"
+      >
+        <option value="">Sin motivo</option>
+        {OUTREACH_DECLINE_REASONS.map((r) => (
+          <option key={r} value={r}>
+            {OUTREACH_DECLINE_REASON_LABELS[r]}
+          </option>
+        ))}
+      </select>
+      <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={() => setOpen(false)}>
+        Cancelar
+      </Button>
+    </span>
+  ) : (
+    <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={() => setOpen(true)}>
+      No lo toma
+    </Button>
+  )
+}
+
+function OutreachBlock({ row, state }: { row: OutreachRow; state: DispatchedState }) {
   const stamps: Array<[string, string | null]> = [
     ['aprobado', row.approvedAt],
     ['enviado', row.templateSentAt],
@@ -846,12 +931,10 @@ function OutreachBlock({ row }: { row: OutreachRow }) {
         <span className={cn('text-sm font-medium', row.partnerName ? undefined : 'text-muted-foreground')}>
           {row.partnerName ?? 'Taller borrado'}
         </span>
-        <span
-          className={cn(
-            'rounded-full border px-2 py-0.5 text-[11px] font-medium',
-            TONE_CLASSES[outreachStatusTone(row.status)],
-          )}
-        >
+        <span className={cn('rounded-full border px-2 py-0.5 text-[11px] font-medium', TONE_CLASSES[DISPATCHED_STATE_TONES[state]])}>
+          {DISPATCHED_STATE_LABELS[state]}
+        </span>
+        <span className="text-[11px] text-muted-foreground" title="Estado del contacto en el backend (partner_outreach)">
           {outreachStatusLabel(row.status)}
         </span>
         {row.deliveryStatus ? (
@@ -861,6 +944,7 @@ function OutreachBlock({ row }: { row: OutreachRow }) {
           <span className="text-xs text-status-red">{failureReasonLabel(row.failureReason)}</span>
         ) : null}
         <ReplyIndicator row={row} />
+        <DeclineButton row={row} />
         {row.whatsappConversationId ? (
           // Al hilo por el UUID de la conversación: el número NUNCA va a la URL.
           <Link

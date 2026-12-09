@@ -158,3 +158,177 @@ export function fillReferralBuckets(points: ReadonlyArray<ReferralSeriesPoint>, 
   }
   return out
 }
+
+// ── Quién canjeó cada código (2026-12-09) ──────────────────────────────────
+//
+// Un canje = una fila de `preferred_partners` con `referral_code_id`. Acá sí
+// viajan personas (email, autos, pedidos): la lista es para revisar a mano
+// quién trajo cada taller. Los CONTEOS excluyen tres cosas, y la fila dice cuál:
+// cuentas Admin, miembros activos de ese mismo taller (`partner_members`) y los
+// marcados «prueba» (`ops.referral_redemption_test`, migración 049).
+
+export type RedemptionExclusion = 'admin' | 'member' | 'test'
+export const REDEMPTION_EXCLUSION_LABELS: Record<RedemptionExclusion, string> = {
+  admin: 'Cuenta admin',
+  member: 'Miembro del taller',
+  test: 'Prueba',
+}
+
+export interface ReferralRedemption {
+  id: string
+  codeId: string
+  code: string
+  partnerId: string
+  partnerName: string
+  userId: string | null
+  userLabel: string | null
+  userEmail: string | null
+  redeemedAt: string
+  removedAt: string | null
+  isAdmin: boolean
+  isMember: boolean
+  isTest: boolean
+  testNote: string | null
+  vehiclesActive: number
+  ordersAfter: number
+  /** Algún pedido posterior al canje terminó contratado con ESE taller (propuesta elegida + hired). */
+  hiredWithPartner: boolean
+}
+
+export interface ReferralCodeListing {
+  codeId: string
+  code: string
+  label: string | null
+  status: string
+  createdOn: string
+  partnerId: string
+  partnerName: string
+}
+
+export interface ReferralCodeSummary extends ReferralCodeListing {
+  /** Canjes reales (sin admin, miembros ni pruebas). */
+  total: number
+  current: number
+  removed: number
+  /** Todos, incluidos los excluidos. */
+  rawTotal: number
+}
+
+export function redemptionExclusions(r: Pick<ReferralRedemption, 'isAdmin' | 'isMember' | 'isTest'>): Array<RedemptionExclusion> {
+  const out: Array<RedemptionExclusion> = []
+  if (r.isAdmin) out.push('admin')
+  if (r.isMember) out.push('member')
+  if (r.isTest) out.push('test')
+  return out
+}
+
+export function summarizeReferralCodes(
+  codes: ReadonlyArray<ReferralCodeListing>,
+  redemptions: ReadonlyArray<ReferralRedemption>,
+): Array<ReferralCodeSummary> {
+  return codes.map((c) => {
+    const mine = redemptions.filter((r) => r.codeId === c.codeId)
+    const real = mine.filter((r) => redemptionExclusions(r).length === 0)
+    return {
+      ...c,
+      rawTotal: mine.length,
+      total: real.length,
+      current: real.filter((r) => r.removedAt === null).length,
+      removed: real.filter((r) => r.removedAt !== null).length,
+    }
+  })
+}
+
+export interface ReferralRedemptionsResult {
+  available: boolean
+  missing: string | null
+  /** La 049 está: se puede marcar «prueba». */
+  testsAvailable: boolean
+  codes: Array<ReferralCodeListing>
+  redemptions: Array<ReferralRedemption>
+}
+
+export const setRedemptionTestSchema = z.object({
+  preferredPartnerId: z.uuid(),
+  test: z.boolean(),
+  note: z.string().max(500).optional(),
+})
+
+/**
+ * Canjes por TALLER (2026-12-09): una fila por taller con sus códigos, para
+ * Partners › Taller de cabecera. Mismas reglas que `summarizeReferralCodes`
+ * (los excluidos se cuentan aparte, nunca en `total`).
+ */
+export interface ReferralPartnerSummary {
+  partnerId: string
+  partnerName: string
+  codes: number
+  /** Canjes reales (sin admin, miembros ni pruebas). */
+  total: number
+  current: number
+  removed: number
+  excluded: number
+  /** Canjes reales que después contrataron con el taller. */
+  hired: number
+  lastRedeemedAt: string | null
+}
+
+export function summarizeReferralPartners(
+  codes: ReadonlyArray<ReferralCodeListing>,
+  redemptions: ReadonlyArray<ReferralRedemption>,
+): Array<ReferralPartnerSummary> {
+  const byPartner = new Map<string, ReferralPartnerSummary>()
+  for (const c of codes) {
+    const row = byPartner.get(c.partnerId) ?? {
+      partnerId: c.partnerId,
+      partnerName: c.partnerName,
+      codes: 0,
+      total: 0,
+      current: 0,
+      removed: 0,
+      excluded: 0,
+      hired: 0,
+      lastRedeemedAt: null,
+    }
+    row.codes += 1
+    byPartner.set(c.partnerId, row)
+  }
+  for (const r of redemptions) {
+    const row = byPartner.get(r.partnerId)
+    if (!row) continue
+    if (row.lastRedeemedAt === null || r.redeemedAt > row.lastRedeemedAt) row.lastRedeemedAt = r.redeemedAt
+    if (redemptionExclusions(r).length > 0) {
+      row.excluded += 1
+      continue
+    }
+    row.total += 1
+    if (r.removedAt === null) row.current += 1
+    else row.removed += 1
+    if (r.hiredWithPartner) row.hired += 1
+  }
+  return [...byPartner.values()]
+}
+
+export const REFERRAL_PARTNER_SORT_KEYS = ['partner', 'total', 'current', 'hired', 'last'] as const
+export type ReferralPartnerSortKey = (typeof REFERRAL_PARTNER_SORT_KEYS)[number]
+
+const foldText = (v: string) => v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+
+/** Busca por nombre del taller (sin tildes ni mayúsculas) y ordena; el desempate es el nombre. */
+export function filterSortReferralPartners(
+  rows: ReadonlyArray<ReferralPartnerSummary>,
+  opts: { q: string; sort: ReferralPartnerSortKey; dir: 'asc' | 'desc' },
+): Array<ReferralPartnerSummary> {
+  const q = foldText(opts.q)
+  const out = q ? rows.filter((r) => foldText(r.partnerName).includes(q)) : [...rows]
+  const sign = opts.dir === 'asc' ? 1 : -1
+  const byName = (a: ReferralPartnerSummary, b: ReferralPartnerSummary) => a.partnerName.localeCompare(b.partnerName, 'es')
+  out.sort((a, b) => {
+    let d = 0
+    if (opts.sort === 'partner') d = byName(a, b)
+    else if (opts.sort === 'last') d = (a.lastRedeemedAt ?? '').localeCompare(b.lastRedeemedAt ?? '')
+    else d = a[opts.sort] - b[opts.sort]
+    return d !== 0 ? d * sign : byName(a, b)
+  })
+  return out
+}

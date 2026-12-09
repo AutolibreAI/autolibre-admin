@@ -303,7 +303,11 @@ export const BROADCAST_MAX_RECIPIENTS = 10_000
  * tope NUESTRO, no un espejo — si el backend lo baja de 25, gana el backend.
  */
 export const BROADCAST_TITLE_MAX = 25
-export const BROADCAST_BODY_MAX = 500
+/**
+ * 90 desde el 2026-12-09, mismo criterio que el título: lo que se ve sin abrir
+ * el push. Todas las reglas guardadas al 09/12 tenían ≤ 85. El backend admite 500.
+ */
+export const BROADCAST_BODY_MAX = 90
 
 /** Sentinela del 400 del envío: validación, no se creó nada. */
 export const BROADCAST_REJECTED = 'BROADCAST_REJECTED'

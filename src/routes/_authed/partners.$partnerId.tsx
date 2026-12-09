@@ -3,6 +3,8 @@ import { Link, createFileRoute, notFound, useRouter } from '@tanstack/react-rout
 import { ArrowLeft, EyeOff, Lightbulb } from 'lucide-react'
 import { editPartnerServicesFn, getPartnerServicesView } from '~/fn/partners'
 import { listPartnerClaimCodesFn, listPartnerMembersFn } from '~/fn/partner-members'
+import { getReferralRedemptionsFn } from '~/fn/partner-referrals'
+import { ReferralRedemptions } from '~/components/ReferralRedemptions'
 import { listSubscriptionHistoryFn } from '~/fn/partner-plans'
 import { getPackagesViewFn } from '~/fn/partner-fees'
 import { PartnerPackagesCard } from '~/components/PartnerPackages'
@@ -25,7 +27,7 @@ import type { PartnerServicesView, ServiceItem } from '~/lib/catalog'
 export const Route = createFileRoute('/_authed/partners/$partnerId')({
   loader: async ({ params, abortController }) => {
     const signal = abortController.signal
-    const [view, members, claimCodes, subscriptions, sourcer, freePlanNotice, packages] = await Promise.all([
+    const [view, members, claimCodes, subscriptions, sourcer, freePlanNotice, packages, referrals] = await Promise.all([
       getPartnerServicesView({ data: params, signal }).catch((cause: unknown) => {
         if (cause instanceof Error && cause.message.startsWith('NOT_FOUND:')) return null
         throw cause
@@ -43,10 +45,12 @@ export const Route = createFileRoute('/_authed/partners/$partnerId')({
       getPartnerFreePlanNoticeFn({ data: params, signal }).catch(() => ({ available: false, notice: null })),
       // Paquetes de trabajos (044). Sin la 044 (o sin la 038): `{ available: false }`.
       getPackagesViewFn({ data: params, signal }).catch(() => ({ available: false as const })),
+      // Taller de cabecera: sus códigos y quién los canjeó. Si falla, la tarjeta no se muestra.
+      getReferralRedemptionsFn({ data: { partnerId: params.partnerId }, signal }).catch(() => null),
     ])
 
     if (!view) throw notFound()
-    return { ...view, members, claimCodes, subscriptions, sourcer, freePlanNotice, packages }
+    return { ...view, members, claimCodes, subscriptions, sourcer, freePlanNotice, packages, referrals }
   },
 
   head: ({ loaderData }) => ({
@@ -181,6 +185,16 @@ function PartnerServicesEditor() {
 
       {/* Aviso del cambio de cobro (042): sólo lectura; se marca en Partners › Aviso de cobro. */}
       <FreePlanNoticeLine result={view.freePlanNotice} />
+
+      {/* Taller de cabecera (2026-12-09): sólo si tiene algún código. */}
+      {view.referrals && view.referrals.available && view.referrals.codes.length > 0 ? (
+        <Card className="mb-4">
+          <CardContent className="space-y-3 pt-6">
+            <h2 className="font-heading text-base font-semibold">Taller de cabecera</h2>
+            <ReferralRedemptions data={view.referrals} showPartner={false} />
+          </CardContent>
+        </Card>
+      ) : null}
 
       {/* Sellos: Aliado es real (tier); redes y aseguradoras, de ejemplo. */}
       <PartnerSealsCard partnerId={view.partner.id} tier={view.partner.tier} actorEmail={user.email} />

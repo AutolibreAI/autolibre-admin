@@ -154,6 +154,12 @@ function Pedidos() {
                 `ops.create_quote_request` (migración 012). */}
             {/* Cómo terminó cada pedido, todos los canales, con CSV. → `leads.pedidos.resolucion.tsx` */}
             <Link
+              to="/leads/pedidos/plan"
+              className="inline-flex h-8 items-center rounded-md border border-border px-3 text-sm text-muted-foreground hover:text-foreground"
+            >
+              Plan del día
+            </Link>
+            <Link
               to="/leads/pedidos/seguimiento"
               className="inline-flex h-8 items-center rounded-md border border-border px-3 text-sm text-muted-foreground hover:text-foreground"
             >
@@ -469,7 +475,8 @@ function QuoteRow({ row }: { row: QuoteRequestListItem }) {
 
   return (
     <TableRow className={cn(row.status === 'closed' && 'opacity-70')}>
-      <TableCell className="whitespace-nowrap">
+      {/* Angosta a pedido (2026-12-09): la fecha parte en dos renglones en vez de estirar la columna. */}
+      <TableCell className="w-28 min-w-28 max-w-32 align-top">
         <Link
           to="/leads/pedidos/$quoteRequestId"
           params={{ quoteRequestId: row.id }}
@@ -478,9 +485,7 @@ function QuoteRow({ row }: { row: QuoteRequestListItem }) {
           {quotePublicCode(row.publicNumber)}
         </Link>
         {row.enteredManually ? (
-          <div className="mt-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">
-            Cargado a mano
-          </div>
+          <div className="mt-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">A mano</div>
         ) : null}
         {row.photoCount ? (
           <div className="mt-0.5 inline-flex items-center gap-1 text-xs text-foreground" title="Fotos adjuntas al pedido">
@@ -488,7 +493,9 @@ function QuoteRow({ row }: { row: QuoteRequestListItem }) {
             {formatInt(row.photoCount)} {row.photoCount === 1 ? 'foto' : 'fotos'}
           </div>
         ) : null}
-        <div className="text-xs tabular-nums text-muted-foreground">{formatDateTime(row.createdAt)} UTC</div>
+        <div className="text-xs leading-snug tabular-nums text-muted-foreground" title={`${formatDateTime(row.createdAt)} UTC`}>
+          {formatDateTime(row.createdAt)}
+        </div>
         <div className="text-xs text-muted-foreground">{quoteAgeLabel(row.ageHours)}</div>
       </TableCell>
 
@@ -542,7 +549,7 @@ function QuoteRow({ row }: { row: QuoteRequestListItem }) {
         </div>
       </TableCell>
 
-      <TableCell>
+      <TableCell className="max-w-[10rem]">
         {row.plate ? (
           <span className="font-mono font-semibold tracking-wider">{row.plate}</span>
         ) : (
@@ -550,14 +557,20 @@ function QuoteRow({ row }: { row: QuoteRequestListItem }) {
         )}
         {row.vehicleId ? (
           <>
-            {row.catalogLabel ? <div className="text-xs text-muted-foreground">{row.catalogLabel}</div> : null}
+            {row.catalogLabel ? (
+              <div className="line-clamp-2 text-xs text-muted-foreground" title={row.catalogLabel}>
+                {row.catalogLabel}
+              </div>
+            ) : null}
             <QuoteVehicleWarnings row={row} />
           </>
         ) : row.vehicleText ? (
           // Escrito por el operador (018): no hay auto vinculado, pero sí sabemos cuál es.
-          <div className="text-xs text-muted-foreground">{row.vehicleText}</div>
+          <div className="line-clamp-2 text-xs text-muted-foreground" title={row.vehicleText}>
+            {row.vehicleText}
+          </div>
         ) : (
-          <div className="text-xs text-muted-foreground/70">sin vehículo vinculado</div>
+          <div className="text-xs text-muted-foreground/70">sin vehículo</div>
         )}
       </TableCell>
 

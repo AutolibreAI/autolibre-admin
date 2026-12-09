@@ -108,6 +108,8 @@ const AUDIENCE_SQL: Record<AudienceFieldKey, string> = {
 
   maintenanceUpcoming: `(select count(*) from maintenance_occurrences m
                            where m.user_id = u.id and not m.archived and m.performed_at is null)`,
+  maintenanceDone: `(select count(*) from maintenance_occurrences m
+                       where m.user_id = u.id and not m.archived and m.performed_at is not null)`,
 
   insurances: `(select count(*) from insurances i where i.user_id = u.id and not i.archived)`,
   inspections: `(select count(*) from vehicle_inspections i where i.user_id = u.id and not i.archived)`,

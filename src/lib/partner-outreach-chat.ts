@@ -16,7 +16,7 @@
  * etiqueta los mensajes con el pedido. Por eso se muestra desde el
  * `templateSentAt` del despacho, lo anterior se pliega, y si el taller tiene
  * otro pedido despachado en el mismo período, se avisa. El arreglo de verdad es
- * `docs/pedido-backend-chat-pedido-taller.md`.
+ * `docs/pedido-backend-chat-por-pedido.md`.
  *
  * Client-safe y sin imports: lo corren los tests con `node --test`.
  */
