@@ -121,3 +121,31 @@ test('preview de la lista: unsupported_media (histórico) sigue igual', () => {
     'Adjunto no soportado',
   )
 })
+
+// ── A2: URL firmada del adjunto ──────────────────────────────────────────────
+
+test('input de la firma: sólo un fileId uuid', () => {
+  assert.equal(W.attachmentUrlInputSchema.safeParse({ fileId: attachment.fileId }).success, true)
+  assert.equal(W.attachmentUrlInputSchema.safeParse({ fileId: 'no-uuid' }).success, false)
+  assert.equal(W.attachmentUrlInputSchema.safeParse({}).success, false)
+})
+
+test('vencimiento: el del backend, o 10 min desde que se firmó si no lo trae', () => {
+  const fetchedAt = Date.parse('2026-12-14T10:00:00.000Z')
+  assert.equal(W.attachmentUrlExpiryMs('2026-12-14T10:15:00.000Z', fetchedAt), Date.parse('2026-12-14T10:15:00.000Z'))
+  assert.equal(W.attachmentUrlExpiryMs('', fetchedAt), fetchedAt + 10 * 60_000)
+  assert.equal(W.attachmentUrlExpiryMs('basura', fetchedAt), fetchedAt + 10 * 60_000)
+})
+
+test('re-firmar un minuto antes de vencer', () => {
+  const exp = Date.parse('2026-12-14T10:15:00.000Z')
+  assert.equal(W.attachmentUrlNeedsResign(exp, exp - 5 * 60_000), false)
+  assert.equal(W.attachmentUrlNeedsResign(exp, exp - 30_000), true)
+  assert.equal(W.attachmentUrlNeedsResign(exp, exp + 1), true)
+})
+
+test('error de la firma legible, sin filtrar el mensaje crudo de infraestructura', () => {
+  assert.equal(W.readableAttachmentUrlError('BACKEND_NOT_FOUND:File not found'), 'El archivo ya no está disponible.')
+  assert.match(W.readableAttachmentUrlError('BACKEND_UNREACHABLE:http://x'), /backend/)
+  assert.equal(W.readableAttachmentUrlError('BACKEND_ERROR:500:boom'), 'No se pudo abrir el adjunto.')
+})

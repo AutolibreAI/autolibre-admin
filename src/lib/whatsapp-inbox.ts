@@ -392,6 +392,44 @@ export function attachmentsSummary(attachments: ReadonlyArray<Pick<WhatsAppAttac
   return `${attachments.length} adjuntos`
 }
 
+// ── URL firmada de un adjunto (AUT-170, contrato §3) ────────────────────────
+
+/**
+ * Input de `getWhatsAppAttachmentUrlFn`: el `fileId` del adjunto. El server
+ * function va a `GET /admin/files/:fileId/url` (`AdminGuard`), así que no le
+ * da a un admin nada que su token no le dé ya.
+ */
+export const attachmentUrlInputSchema = z.object({ fileId: z.uuid() })
+
+export interface AttachmentSignedUrl {
+  url: string
+  /** ISO; vacío si el backend no lo mandó. */
+  expiresAt: string
+}
+
+/** Sin `expiresAt` legible se asume 10 min (la firma del backend dura 15). */
+const ASSUMED_URL_TTL_MS = 10 * 60_000
+/** Se re-firma un poco antes de vencer, para que el `<img>` no llegue tarde. */
+const RESIGN_MARGIN_MS = 60_000
+
+export function attachmentUrlExpiryMs(expiresAt: string, fetchedAtMs: number): number {
+  const parsed = Date.parse(expiresAt)
+  return Number.isFinite(parsed) ? parsed : fetchedAtMs + ASSUMED_URL_TTL_MS
+}
+
+export function attachmentUrlNeedsResign(expiryMs: number, nowMs: number): boolean {
+  return nowMs >= expiryMs - RESIGN_MARGIN_MS
+}
+
+/** Las sentinelas de `adminFileSignedUrl` (modo `detailed` de `backendError`). */
+export function readableAttachmentUrlError(raw: string): string {
+  if (raw.startsWith('BACKEND_NOT_FOUND:')) return 'El archivo ya no está disponible.'
+  if (raw.startsWith('BACKEND_UNREACHABLE:')) return 'No se pudo contactar al backend.'
+  if (raw === 'UNAUTHENTICATED' || raw === 'BACKEND_UNAUTHENTICATED') return 'Tu sesión venció. Volvé a entrar.'
+  if (raw === 'FORBIDDEN' || raw === 'BACKEND_FORBIDDEN') return 'Tu usuario no es admin.'
+  return 'No se pudo abrir el adjunto.'
+}
+
 export const MESSAGE_STATUS_LABELS: Record<string, string> = {
   pending: 'Enviando',
   sent: 'Enviado',

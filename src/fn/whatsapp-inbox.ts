@@ -1,5 +1,6 @@
 import { createServerFn } from '@tanstack/react-start'
 import {
+  attachmentUrlInputSchema,
   conversationChangesInputSchema,
   listConversationsInputSchema,
   markReadInputSchema,
@@ -7,6 +8,7 @@ import {
   partnerConversationsInputSchema,
   sendMessageInputSchema,
   threadInputSchema,
+  type AttachmentSignedUrl,
   type ConversationChanges,
   type ConversationPage,
   type MessageChanges,
@@ -16,6 +18,7 @@ import {
   type ThreadPage,
 } from '~/lib/whatsapp-inbox'
 import {
+  adminFileSignedUrl,
   getWhatsAppConversationsByPartner,
   getWhatsAppThread,
   listWhatsAppConversations,
@@ -26,6 +29,7 @@ import {
 } from '~/server/backend'
 import { requestSignal } from '~/server/request'
 import {
+  mockAttachmentUrl,
   mockConversationChanges,
   mockConversationsByPartner,
   mockListConversations,
@@ -112,4 +116,21 @@ export const markWhatsAppReadFn = createServerFn({ method: 'POST' })
   .validator(markReadInputSchema)
   .handler(async ({ data, context }): Promise<ReadResult> =>
     useMock() ? mockMarkRead(data, { id: context.user.id, name: context.user.name }) : markWhatsAppConversationRead(data),
+  )
+
+/**
+ * La URL firmada de un adjunto del hilo (AUT-170, contrato §3): `GET
+ * /admin/files/:fileId/url`, firma de ~15 min. El componente la pide al
+ * montarse y la vuelve a pedir al vencer o si el `<img>` falla.
+ *
+ * A diferencia de `getQuoteRequestPhotoUrlsFn`, recibe el `fileId` y no lo
+ * deriva de la base: el adjunto no tiene tabla del lado del panel (vive en el
+ * backend) y el endpoint del backend ya exige `AdminGuard`, así que firmar un
+ * id cualquiera no le da a un admin nada que su token no le dé.
+ */
+export const getWhatsAppAttachmentUrlFn = createServerFn({ method: 'POST' })
+  .middleware([adminMiddleware])
+  .validator(attachmentUrlInputSchema)
+  .handler(async ({ data }): Promise<AttachmentSignedUrl> =>
+    useMock() ? mockAttachmentUrl(data) : adminFileSignedUrl(data.fileId),
   )

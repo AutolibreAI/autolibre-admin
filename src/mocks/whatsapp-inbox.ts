@@ -25,6 +25,7 @@
  */
 import {
   attachmentsSummary,
+  type AttachmentSignedUrl,
   whatsappInboxErrorMessage,
   type ConversationChanges,
   type ConversationPage,
@@ -564,4 +565,17 @@ export async function mockSendMessage(
   }
   s.messages.set(r.id, r)
   return { ...strip(r), outcome, failureReason: r.error?.message ?? null, serverNow: iso(now), replayed: false }
+}
+
+/**
+ * URL firmada de un adjunto: una imagen SVG que dice «de ejemplo» (regla dura
+ * 8). Para audio, video o documento el reproductor queda vacío: alcanza para
+ * ver el layout.
+ */
+export async function mockAttachmentUrl(_input: { fileId: string }): Promise<AttachmentSignedUrl> {
+  await delay()
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240"><rect width="100%" height="100%" fill="#F3F4F6"/>' +
+    '<text x="50%" y="50%" text-anchor="middle" font-family="sans-serif" font-size="18" fill="#6B7280">Adjunto de ejemplo</text></svg>'
+  return { url: `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`, expiresAt: iso(Date.now() + 15 * MIN) }
 }
