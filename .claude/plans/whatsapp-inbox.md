@@ -124,3 +124,51 @@ navegador** (pide login de Clerk). Para pasar al backend real: borrar el mock y 
 - Los no leídos POR pestaña salen de las conversaciones cargadas (primera página + lo que trae el
   sondeo); el total, del `unreadConversations` del backend. Con más de una página pueden no sumar
   igual: está pedido `unreadConversationsByLine`.
+
+## Adjuntos y asignación a pedidos — AUT-170 (2026-12-14)
+
+Contrato con el backend: engram `sdd/aut-170-whatsapp-attachments/contract` (proyecto
+`autolibre-backend-hex`). El panel se escribió contra el contrato ANTES de que el backend tuviera
+los endpoints; por eso todo es tolerante.
+
+- **Forma.** El mensaje (M) suma `attachments[]` y el kind `media` (entrante sin texto con ≥1
+  adjunto). Texto + foto llega como `text` con `attachments` no vacío: el hilo dibuja los dos.
+  `unsupported_media` queda sólo para históricos. La preview de la lista con kind `media` trae el
+  texto ya armado por el backend («Foto», «3 adjuntos»); sin texto, el panel dice «Adjunto».
+- **Tolerancia (va primero).** `attachments` ausente o `null` = `[]`; `kind` y `status` del adjunto
+  son `string` (uno nuevo se muestra crudo); todo campo salvo `id`/`kind`/`status` tiene default.
+  **`assignable` vale `false` por default**: es lo único que hace aparecer la UI de asignar, así que
+  contra un backend viejo los endpoints nuevos nunca se llaman.
+- **Ver un adjunto.** `getWhatsAppAttachmentUrlFn({ fileId })` → `GET /admin/files/:fileId/url`
+  (firma de ~15 min). Se pide al montar el adjunto (nunca en SSR), se cachea por `fileId` en el
+  módulo, se re-firma un minuto antes de vencer y si el `<img>`/`<audio>`/`<video>` falla (con un
+  freno de 5 s para no entrar en bucle con un archivo roto). Sin `expiresAt` legible se asumen 10 min.
+  **Recibe el `fileId`, a diferencia de `getQuoteRequestPhotoUrlsFn`** (que lo saca de la base): el
+  adjunto no tiene tabla del lado del panel, y el endpoint del backend ya exige `AdminGuard`, así
+  que firmar un id cualquiera no le da a un admin nada que su token no le dé.
+- **Estados.** `pending` → «Descargando…», `failed` → «No se pudo descargar», `too_large` →
+  «Demasiado grande (más de 16 MB)». Un status desconocido se muestra crudo. Cuando un adjunto
+  cambia de status el backend vuelve a mandar su mensaje en `messages/changes`, y el merge por id
+  del hilo lo reemplaza: no hay sondeo propio de adjuntos.
+- **Asignar.** Botón «Asignar a pedido» por adjunto `assignable` → popover con
+  `GET /conversations/:id/quote-requests` (mismo teléfono, cualquier canal, **cerrados incluidos y
+  marcados**, `n/6 fotos`, «Lleno» a las 6). Se relee en cada apertura. `POST …/assignments` y
+  `DELETE …/assignments/:quoteRequestId` son idempotentes y devuelven el adjunto actualizado, que
+  reemplaza al del hilo al toque (`withAttachment`). Los pedidos ya vinculados se ven siempre como
+  links a `/leads/pedidos/$quoteRequestId`, con «quitar» sólo si `assignable`. El server function
+  de quitar es POST; al backend va DELETE (`whatsappFetch` acepta DELETE desde acá).
+- **Errores 422.** `ATTACHMENT_NOT_ASSIGNABLE` con `reason` (`not_stored` | `not_an_image`) y
+  `PROBLEM_PHOTOS_LIMIT_REACHED` con `limit`. **Ojo: el contrato los escribe como `details.reason`,
+  pero `ApplicationExceptionFilter` del backend esparce `details` en el cuerpo TOP-LEVEL.** El modo
+  `whatsapp` de `backendError` lee los dos lugares; la sentinela suma `reason` y `limit`.
+  404 sin `code` = backend sin el endpoint desplegado.
+- **Copy PROVISIONAL**, todo en `~/lib/whatsapp-inbox`: `ATTACHMENT_KIND_LABELS`,
+  `ATTACHMENT_STATUS_LABELS`, `attachmentsSummary`, `ATTACHMENT_ASSIGN_COPY`. Cambiarlo es tocar
+  ese archivo y nada más.
+- **Mock.** La conversación del número `…0006` (línea Usuarios) trae un adjunto de cada kind y
+  status, y tres pedidos de ejemplo (uno vacío, uno cerrado con 1 foto, uno lleno con 6). La URL
+  firmada del mock es un SVG que dice «Adjunto de ejemplo».
+- **Tests.** `tests/whatsapp-inbox-attachments.test.ts` (`pnpm test`): tolerancia del zod, etiquetas,
+  vencimiento de la firma, modo de render, errores de asignación y los helpers del selector.
+- **Sin verificar en el navegador** (pide login de Clerk) ni contra el backend real (los endpoints
+  §4–§6 todavía no existen al escribir esto).
