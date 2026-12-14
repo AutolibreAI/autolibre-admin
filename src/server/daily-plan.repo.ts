@@ -1,4 +1,5 @@
 import '@tanstack/react-start/server-only'
+import { readDirectContacts } from './quote-direct-contact.repo'
 
 import { sql, sqlOne } from './db'
 import { INTERNAL_PREDICATE } from './ops.repo'
@@ -180,9 +181,13 @@ export async function listDailyPlanFacts(): Promise<{
       limit 500`,
   )
 
+  // Contacto directo (054): talleres y fecha, para la tarea de seguimiento por hito.
+  const direct = await readDirectContacts(rows.map((r) => r.id))
+
   return {
     pieces: { proposals: hasProposals, outreach: hasOutreach, timing: hasTiming, ai: pieces.ai },
     orders: rows.map((r) => ({
+      directContact: direct.get(r.id) ?? null,
       id: r.id,
       publicNumber: Number(r.n),
       createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),

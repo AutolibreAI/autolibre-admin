@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { toWhatsAppAR } from '~/lib/whatsapp-ar'
+import { directContactPartnerNames, dueMilestone, type QuoteDirectContact } from '~/lib/quote-direct-contact'
 
 /**
  * Pedidos › «Plan del día» (2026-12-09): el plan diario de pedidos armado como
@@ -75,6 +76,8 @@ export interface DailyPlanOrderFacts {
   /** El mejor score de la IA, si el operador no corrigió los servicios. `null` = sin IA o corregido. */
   aiTopScore: number | null
   aiServices: string | null
+  /** Contacto directo (054): no hubo despacho; se le pregunta si contrató a los 3, 7 y 14 días del contacto. */
+  directContact?: QuoteDirectContact | null
 }
 
 export type DailyPlanTaskKind =
@@ -88,6 +91,7 @@ export type DailyPlanTaskKind =
   | 'ask_choice'
   | 'stale'
   | 'duplicate_phone'
+  | 'direct_followup'
 
 export const DAILY_PLAN_TASK_LABELS: Record<DailyPlanTaskKind, string> = {
   client_info: 'Escribirle al cliente',
@@ -100,6 +104,7 @@ export const DAILY_PLAN_TASK_LABELS: Record<DailyPlanTaskKind, string> = {
   ask_choice: 'Preguntarle al cliente cuál elige',
   stale: 'Más de 14 días sin cerrar',
   duplicate_phone: 'Talleres con el mismo número',
+  direct_followup: 'Preguntarle si contrató (contacto directo)',
 }
 
 export interface DailyPlanContact {
@@ -129,6 +134,8 @@ export interface DuplicatePartnerPhone {
 }
 
 export interface DailyPlan {
+  /** Contactos directos con un hito de seguimiento (3, 7 o 14 días) vencido. */
+  directContacts: Array<DailyPlanOrder>
   noProposals: Array<DailyPlanOrder>
   fewProposals: Array<DailyPlanOrder>
   admin: Array<DailyPlanOrder>
@@ -290,14 +297,50 @@ export function adminTasks(f: DailyPlanOrderFacts): Array<DailyPlanTask> {
   return tasks
 }
 
+/**
+ * Contacto directo: una sola tarea, la del hito vigente. La clave lleva el hito,
+ * así el «hecho» del día 3 no tapa el del día 7. `null` antes del día 3.
+ */
+export function directFollowupTask(f: DailyPlanOrderFacts, today: string): DailyPlanTask | null {
+  const dc = f.directContact
+  if (!dc) return null
+  const m = dueMilestone(dc.contactedOn, today)
+  if (m === null) return null
+  const names = directContactPartnerNames(dc)
+  return {
+    key: `${f.id}:direct_followup:${m}`,
+    kind: 'direct_followup',
+    text: `Día ${m} del contacto: preguntarle si contrató a ${names || 'el taller'}.`,
+    contacts: [
+      {
+        label: f.contactName ?? 'Cliente',
+        url: waUrl(
+          f.contactPhone,
+          `Hola${f.contactName ? ` ${f.contactName}` : ''}, te escribimos de AutoLibre por tu pedido ${code(f.publicNumber)}. ¿Pudiste hacerlo con ${names || 'el taller'}?`,
+        ),
+      },
+    ],
+  }
+}
+
 export function buildDailyPlan(
   orders: ReadonlyArray<DailyPlanOrderFacts>,
   duplicatePhones: ReadonlyArray<DuplicatePartnerPhone>,
+  /** `YYYY-MM-DD` de Buenos Aires: decide los hitos del contacto directo. */
+  today?: string,
 ): DailyPlan {
+  const directContacts: Array<DailyPlanOrder> = []
   const noProposals: Array<DailyPlanOrder> = []
   const fewProposals: Array<DailyPlanOrder> = []
   const admin: Array<DailyPlanOrder> = []
   for (const f of orders) {
+    // Contacto directo: no hubo despacho ni propuestas; lo único que hay que
+    // hacer es preguntarle si contrató, en su hito. Ni «Sin propuestas» ni admin.
+    if (f.directContact) {
+      const t = today ? directFollowupTask(f, today) : null
+      if (t) directContacts.push({ facts: f, noNetwork: false, tasks: [t] })
+      continue
+    }
     if (f.activeProposals < DAILY_PLAN_ASK_CHOICE_AT) {
       const tasks = orderTasks(f)
       const entry = { facts: f, noNetwork: isNoNetwork(f), tasks }
@@ -317,12 +360,15 @@ export function buildDailyPlan(
     text: `${d.partners.map((p) => p.name).join(', ')} comparten el número ${d.digits}.`,
     contacts: [],
   }))
-  return { noProposals, fewProposals, admin, adminLoose }
+  directContacts.sort((a, b) => b.facts.ageDays - a.facts.ageDays)
+  return { directContacts, noProposals, fewProposals, admin, adminLoose }
 }
 
 export function allTaskKeys(plan: DailyPlan): Array<string> {
   return [
-    ...[...plan.noProposals, ...plan.fewProposals, ...plan.admin].flatMap((o) => o.tasks.map((t) => t.key)),
+    ...[...plan.directContacts, ...plan.noProposals, ...plan.fewProposals, ...plan.admin].flatMap((o) =>
+      o.tasks.map((t) => t.key),
+    ),
     ...plan.adminLoose.map((t) => t.key),
   ]
 }

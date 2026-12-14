@@ -1,4 +1,5 @@
 import '@tanstack/react-start/server-only'
+import { directContactAvailable, saveDirectContactInTx } from './quote-direct-contact.repo'
 
 import { sql, sqlOne, withTransaction } from './db'
 import { readQuoteGeocode } from './quote-geocode.repo'
@@ -1759,6 +1760,7 @@ export async function createQuoteRequest(
   const extras = await quoteExtrasAvailability()
   const campaign = normalizeQuoteCampaign(input.campaign ?? '')
   const campaignAvailable = campaign === '' ? true : await quoteCampaignAvailable()
+  const directContactOk = input.directContact ? await directContactAvailable() : true
 
   // Alta + para cuándo/repuestos + origen + campaña, en UNA transacción: un pedido a
   // mano no queda creado sin su origen porque falló el segundo SP.
@@ -1805,6 +1807,10 @@ export async function createQuoteRequest(
     await client.query(SET_TIMING_SQL, [id, actorId, input.timing ?? null, input.preferredDate ?? null, input.partsSupply ?? null])
   if (extras.origin) await client.query(SET_ORIGIN_SQL, [id, actorId, input.origin])
   if (campaign !== '' && campaignAvailable) await client.query(SET_CAMPAIGN_SQL, [id, actorId, campaign])
+  if (input.directContact) {
+    if (!directContactOk) throw new Error('DIRECT_CONTACT_UNAVAILABLE')
+    await saveDirectContactInTx(client, id, input.directContact, actorId)
+  }
   return {
     id,
     publicNumber: toInt(row.q.public_number),

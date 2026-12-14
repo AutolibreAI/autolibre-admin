@@ -21,7 +21,8 @@ import {
   type QuoteRequestDetail,
   whatsappOptInLabel,
 } from '~/lib/quote-requests'
-import { getQuoteRequestFn } from '~/fn/quote-requests'
+import { getQuoteDirectContactFn, getQuoteRequestFn } from '~/fn/quote-requests'
+import { directContactPartnerNames } from '~/lib/quote-direct-contact'
 import { listQuoteResponsesFn } from '~/fn/quote-responses'
 import { listQuoteMessageTemplatesFn } from '~/fn/quote-message-templates'
 import { proposalToMessageEntry } from '~/lib/quote-templates'
@@ -53,10 +54,10 @@ import { PartnerDispatch } from '~/components/PartnerDispatch'
 import { getDispatchPartnerFactsFn, getPartnerDispatchFn } from '~/fn/partner-dispatch'
 import { prioritizeDispatched } from '~/lib/partner-dispatch'
 import { FichaSection } from '~/components/FichaSection'
-import { QuoteSpendField } from '~/components/QuoteSpendField'
 import { getQuoteSpendFn } from '~/fn/quote-spend'
+import { getQuoteFinalAmountFn } from '~/fn/quote-final-amount'
 import { familiesOfServices } from '~/lib/quote-services'
-import { QuoteRequestActions, QuoteRequestNoteComposer } from '~/components/QuoteRequestActions'
+import { QuoteDuplicateCloseCard, QuoteRequestActions, QuoteRequestNoteComposer } from '~/components/QuoteRequestActions'
 import { QuoteRequestEditor } from '~/components/QuoteRequestEditor'
 import { QuoteLocationSection } from '~/components/QuoteLocationSection'
 import { QuotePlateIdentifier } from '~/components/QuotePlateIdentifier'
@@ -145,6 +146,8 @@ export const Route = createFileRoute('/_authed/leads/pedidos/$quoteRequestId')({
         dispatchFacts: null,
         userFlow: { available: false } as QuoteUserFlowProvenance,
         spend: null,
+        finalAmount: null,
+        directContact: null,
       }
 
     // Los presupuestos viejos de `ops` ya no tienen tarjeta (2026-10-27): se
@@ -162,7 +165,7 @@ export const Route = createFileRoute('/_authed/leads/pedidos/$quoteRequestId')({
     // seguimiento como resultados propios: nunca tira, así que no frena la ficha.
     // La procedencia de la elección y del resultado (quién los cargó): sin las
     // columnas del backend vuelve `{ available: false }`, nunca un 500.
-    const [catalog, zones, responses, partnerOptions, templates, vehicleProfile, photos, proposals, dispatch, dispatchFacts, userFlow, spend] = await Promise.all([
+    const [catalog, zones, responses, partnerOptions, templates, vehicleProfile, photos, proposals, dispatch, dispatchFacts, userFlow, spend, finalAmount, directContact] = await Promise.all([
       getServiceCatalog({ signal }),
       listPartnerZonesFn({ signal }),
       listQuoteResponsesFn({ data: params, signal }),
@@ -180,6 +183,10 @@ export const Route = createFileRoute('/_authed/leads/pedidos/$quoteRequestId')({
       getQuoteUserFlowProvenanceFn({ data: params, signal }),
       // «¿Gastó en el taller?» (051). Sin la 051: `{ available: false }`.
       getQuoteSpendFn({ data: params, signal }).catch(() => null),
+      // Cuánto pagó y qué le hicieron (053). Sin la 053: `{ available: false }`.
+      getQuoteFinalAmountFn({ data: params, signal }).catch(() => null),
+      // Contacto directo (054): talleres y fecha. `null` si no lo es o sin la 054.
+      getQuoteDirectContactFn({ data: params, signal }).catch(() => null),
     ])
 
     // Precedencia (`.claude/rules/leads.md` / el plan §5, trampa 6): el search
@@ -231,6 +238,8 @@ export const Route = createFileRoute('/_authed/leads/pedidos/$quoteRequestId')({
       dispatchFacts,
       userFlow,
       spend,
+      finalAmount,
+      directContact,
     }
   },
 
@@ -265,6 +274,8 @@ function QuoteRequestScreen() {
     dispatchFacts,
     userFlow,
     spend,
+    finalAmount,
+    directContact,
   } = Route.useLoaderData()
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
@@ -330,7 +341,7 @@ function QuoteRequestScreen() {
         }
       />
 
-      <ChannelBanner detail={d} />
+      <ChannelBanner detail={d} directContact={directContact !== null} />
 
       {/*
         Contacto, vehículo y pedido van ARRIBA de todo (pedido del 2026-10-27):
@@ -470,6 +481,26 @@ function QuoteRequestScreen() {
                     Lo pidió desde la ficha del taller en la app. En ese caso la app no pide la ubicación, así que es
                     normal que no tenga zona: mandáselo a este taller. Si no responde o no puede, cargá la ubicación
                     con «Corregir ubicación» para buscar otros.
+                  </p>
+                </div>
+              </Field>
+            ) : null}
+            {directContact ? (
+              <Field label="Contacto directo">
+                <div className="rounded-md border border-brand/30 bg-brand-soft px-3 py-2 text-sm">
+                  Se le pasó el contacto de <span className="font-medium">{directContactPartnerNames(directContact)}</span>{' '}
+                  el {formatPlainDay(directContact.contactedOn)}.
+                  <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
+                    {directContact.partners.map((p) => (
+                      <li key={p.id}>
+                        <Link to="/partners/$partnerId" params={{ partnerId: p.id }} className="text-brand hover:underline">
+                          {p.name}
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    No hubo despacho: entra al seguimiento «¿contrataste?» a los 3, 7 y 14 días del contacto.
                   </p>
                 </div>
               </Field>
@@ -657,11 +688,6 @@ function QuoteRequestScreen() {
           <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
             <Field label="Estado">
               <QuoteStatusBadge status={d.status} />
-              {d.uncontacted ? (
-                <div className="mt-1 text-xs font-medium text-status-yellow">
-                  sin contactar hace {formatInt(d.ageHours)} h (lectura del reloj)
-                </div>
-              ) : null}
             </Field>
             <Field label="Propuestas devueltas">
               <span className="text-sm tabular-nums">
@@ -711,15 +737,21 @@ function QuoteRequestScreen() {
         detail={d}
         provenance={userFlow}
         selectedProposal={selectedProposal}
+        finalAmount={finalAmount}
+        spendNoCharge={spend?.available ? spend.noCharge : null}
+        directContact={directContact}
+      />
+
+      {/* Duplicado / prueba: separado de «Resultado y cierre» (2026-12-14). */}
+      <QuoteDuplicateCloseCard
+        key={`duplicate-${d.id}`}
+        quoteRequestId={d.id}
+        publicNumber={d.publicNumber}
+        status={d.status}
       />
 
       <QuoteClosureCard key={`closure-${d.id}`} detail={d} proposals={proposals} />
-      <QuoteSpendField
-        key={`spend-${d.id}`}
-        quoteRequestId={d.id}
-        went={d.outcome === 'hired' || d.userOutcome === 'hired'}
-        spend={spend}
-      />
+      {/* «¿Gastó?» (051) se unificó con el monto final (053) en «Resultado y cierre»: monto 0 = no gastó. */}
       {/*
         `key` por pedido: navegar de uno a otro no arrastra un formulario a medio llenar.
         Con prefijo, igual que los hermanos de arriba: dos hermanos con el MISMO key
@@ -729,8 +761,6 @@ function QuoteRequestScreen() {
         key={`actions-${d.id}`}
         quoteRequestId={d.id}
         status={d.status}
-        channel={d.channel}
-        closeReasonCode={d.closeReasonCode}
         loadedProposals={activeProposals.length}
       />
       </FichaSection>
@@ -906,7 +936,7 @@ function NotesThread({ raw }: { raw: string | null }) {
  * a ninguna app. Por eso la segunda línea mira `userId`, y el canal es el
  * título.
  */
-function ChannelBanner({ detail: d }: { detail: QuoteRequestDetail }) {
+function ChannelBanner({ detail: d, directContact }: { detail: QuoteRequestDetail; directContact: boolean }) {
   const Icon = d.channel === 'whatsapp' ? MessageCircle : d.channel === 'web' ? Globe : Smartphone
   const hasAccount = d.userId !== null
   return (
@@ -919,6 +949,11 @@ function ChannelBanner({ detail: d }: { detail: QuoteRequestDetail }) {
           Entró por {quoteChannelLabel(d.channel)}
           {d.enteredManually ? (
             <span className="ml-2 align-middle text-xs font-normal text-muted-foreground">cargado a mano</span>
+          ) : null}
+          {directContact ? (
+            <Badge variant="outline" className="ml-2 border-brand/30 bg-brand-soft align-middle text-brand">
+              Contacto directo
+            </Badge>
           ) : null}
         </div>
         <p className="mt-0.5 text-sm leading-relaxed text-muted-foreground">

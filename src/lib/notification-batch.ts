@@ -1,0 +1,245 @@
+import { z } from 'zod'
+import { parseCsv } from '~/lib/partner-prospects'
+import { EFFECT_ACTIONS, type EffectAction } from '~/lib/notification-effect'
+
+/**
+ * Push en lote y personalizadas (migración 055, 2026-12-14): una fila por
+ * persona, con su propio título y cuerpo, en `notification_dispatch_requests`.
+ * La entrega la hace el cron `admin-dispatch` del backend (cada 15 min): llega
+ * como cualquier envío (`source_type = 'broadcast'`, `source_id = batch_id`) y
+ * por eso aparece en Notificaciones › Envíos.
+ *
+ * Dos orígenes: Sin Fotomultas (el texto lo arma el servidor con los datos de
+ * cada patente) y un CSV con `user_id` (o `email`), `titulo`, `cuerpo` y
+ * `objetivo` opcional.
+ */
+
+export const BATCH_TITLE_MAX = 25
+export const BATCH_BODY_MAX = 90
+export const BATCH_MAX_ITEMS = 10_000
+export const BATCH_SOURCES = ['sinfotomultas', 'csv'] as const
+export type BatchSource = (typeof BATCH_SOURCES)[number]
+
+export const NOTIFICATION_BATCH_UNAVAILABLE = 'NOTIFICATION_BATCH_UNAVAILABLE'
+
+const batchItemSchema = z.object({
+  userId: z.uuid(),
+  title: z.string().trim().min(1).max(BATCH_TITLE_MAX),
+  body: z.string().trim().min(1).max(BATCH_BODY_MAX),
+  refs: z.array(z.string()).max(20).default([]),
+})
+
+export const enqueueCsvBatchSchema = z
+  .object({
+    /** Lo genera el cliente al abrir la vista previa: reintentar con el mismo id no repite el push. */
+    batchId: z.uuid(),
+    label: z.string().trim().min(1, 'Poné un nombre al envío.').max(120),
+    targetAction: z.enum(EFFECT_ACTIONS).nullable(),
+    items: z.array(batchItemSchema).min(1).max(BATCH_MAX_ITEMS),
+  })
+  .superRefine((v, ctx) => {
+    if (new Set(v.items.map((i) => i.userId)).size !== v.items.length)
+      ctx.addIssue({ code: 'custom', path: ['items'], message: 'Hay una persona repetida.' })
+  })
+export type EnqueueCsvBatchInput = z.infer<typeof enqueueCsvBatchSchema>
+
+/** Sin Fotomultas: el texto lo arma el servidor. `userIds` vacío = todos los pendientes con dispositivo o sin él. */
+export const sendSinfotomultasSchema = z.object({
+  batchId: z.uuid(),
+  /** `null` = «Enviar a los pendientes». Con ids, sólo esas personas (el «Enviar» de una fila). */
+  userIds: z.array(z.uuid()).max(BATCH_MAX_ITEMS).nullable(),
+})
+export type SendSinfotomultasInput = z.infer<typeof sendSinfotomultasSchema>
+
+export interface EnqueueBatchResult {
+  batchId: string
+  created: boolean
+  queued: number
+  noToken: number
+}
+
+// ── CSV ─────────────────────────────────────────────────────────────────────
+
+export interface BatchCsvRow {
+  /** Línea del archivo (1 = encabezado). */
+  line: number
+  userId: string | null
+  email: string | null
+  title: string
+  body: string
+  target: string | null
+}
+
+const norm = (s: string) =>
+  s
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase()
+    .trim()
+
+const HEADERS = {
+  userId: ['user_id', 'userid', 'usuario', 'id'],
+  email: ['email', 'mail', 'correo'],
+  title: ['titulo', 'title'],
+  body: ['cuerpo', 'body', 'mensaje', 'texto'],
+  target: ['objetivo', 'target'],
+} as const
+
+/** Lee el CSV. Exige `titulo`, `cuerpo` y `user_id` o `email`. */
+export function parseBatchCsv(text: string): { rows: Array<BatchCsvRow>; missing: Array<string> } {
+  const table = parseCsv(text).filter((r) => r.some((c) => c.trim() !== ''))
+  const header = (table[0] ?? []).map(norm)
+  const col = (names: ReadonlyArray<string>) => header.findIndex((h) => names.includes(h))
+  const idx = {
+    userId: col(HEADERS.userId),
+    email: col(HEADERS.email),
+    title: col(HEADERS.title),
+    body: col(HEADERS.body),
+    target: col(HEADERS.target),
+  }
+  const missing: Array<string> = []
+  if (idx.userId === -1 && idx.email === -1) missing.push('user_id o email')
+  if (idx.title === -1) missing.push('titulo')
+  if (idx.body === -1) missing.push('cuerpo')
+  if (missing.length > 0) return { rows: [], missing }
+  const cell = (r: Array<string>, i: number) => (i === -1 ? '' : (r[i] ?? '').trim())
+  const rows = table.slice(1).map((r, i) => ({
+    line: i + 2,
+    userId: cell(r, idx.userId) || null,
+    email: cell(r, idx.email).toLowerCase() || null,
+    title: cell(r, idx.title),
+    body: cell(r, idx.body),
+    target: cell(r, idx.target) || null,
+  }))
+  return { rows, missing }
+}
+
+export interface ResolvedUser {
+  id: string
+  email: string | null
+  name: string | null
+  pushTokens: number
+}
+
+export type BatchRowIssue =
+  | 'user_not_found'
+  | 'invalid_user_id'
+  | 'title_empty'
+  | 'title_too_long'
+  | 'body_empty'
+  | 'body_too_long'
+  | 'duplicate'
+  | 'invalid_target'
+
+export const BATCH_ROW_ISSUE_LABELS: Record<BatchRowIssue, string> = {
+  user_not_found: 'El usuario no existe',
+  invalid_user_id: 'El user_id no es un uuid',
+  title_empty: 'Falta el título',
+  title_too_long: `Título de más de ${BATCH_TITLE_MAX} caracteres`,
+  body_empty: 'Falta el cuerpo',
+  body_too_long: `Cuerpo de más de ${BATCH_BODY_MAX} caracteres`,
+  duplicate: 'Persona repetida (se manda la primera fila)',
+  invalid_target: 'Objetivo desconocido',
+}
+
+export interface BatchPreviewRow extends BatchCsvRow {
+  user: ResolvedUser | null
+  issues: Array<BatchRowIssue>
+  /** Se puede mandar (sin problemas). Sin dispositivo se manda igual por CSV a Brevo, no por push. */
+  ok: boolean
+  hasToken: boolean
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function previewBatchRows(
+  rows: ReadonlyArray<BatchCsvRow>,
+  users: { byId: ReadonlyMap<string, ResolvedUser>; byEmail: ReadonlyMap<string, ResolvedUser> },
+): Array<BatchPreviewRow> {
+  const seen = new Set<string>()
+  return rows.map((r) => {
+    const issues: Array<BatchRowIssue> = []
+    let user: ResolvedUser | null = null
+    if (r.userId) {
+      if (!UUID.test(r.userId)) issues.push('invalid_user_id')
+      else user = users.byId.get(r.userId.toLowerCase()) ?? null
+    } else if (r.email) user = users.byEmail.get(r.email.toLowerCase()) ?? null
+    if (!user && !issues.includes('invalid_user_id')) issues.push('user_not_found')
+    if (r.title === '') issues.push('title_empty')
+    else if ([...r.title].length > BATCH_TITLE_MAX) issues.push('title_too_long')
+    if (r.body === '') issues.push('body_empty')
+    else if ([...r.body].length > BATCH_BODY_MAX) issues.push('body_too_long')
+    if (r.target && !(EFFECT_ACTIONS as ReadonlyArray<string>).includes(r.target)) issues.push('invalid_target')
+    if (user) {
+      if (seen.has(user.id)) issues.push('duplicate')
+      seen.add(user.id)
+    }
+    return { ...r, user, issues, ok: issues.length === 0, hasToken: (user?.pushTokens ?? 0) > 0 }
+  })
+}
+
+/**
+ * El objetivo del lote: un lote tiene uno solo. Las filas que lo traen tienen
+ * que coincidir; si no traen, vale el que se elija en pantalla.
+ */
+export function batchTargetFromRows(rows: ReadonlyArray<Pick<BatchPreviewRow, 'target' | 'ok'>>): {
+  target: EffectAction | null
+  conflict: boolean
+} {
+  const set = new Set(rows.filter((r) => r.ok && r.target).map((r) => r.target as string))
+  if (set.size > 1) return { target: null, conflict: true }
+  const only = [...set][0]
+  return { target: only && (EFFECT_ACTIONS as ReadonlyArray<string>).includes(only) ? (only as EffectAction) : null, conflict: false }
+}
+
+/** Lo que se le manda al servidor: sólo filas sin problemas. */
+export function batchItemsFromPreview(rows: ReadonlyArray<BatchPreviewRow>): EnqueueCsvBatchInput['items'] {
+  return rows.filter((r) => r.ok && r.user).map((r) => ({ userId: r.user!.id, title: r.title, body: r.body, refs: [] }))
+}
+
+/** Para mandar por mail (Brevo) a quienes no tienen dispositivo: nombre, mail y el texto armado. */
+export function brevoRows(
+  rows: ReadonlyArray<{ name: string | null; email: string | null; title: string; body: string; ref?: string | null }>,
+): { header: Array<string>; rows: Array<Array<string>> } {
+  return {
+    header: ['nombre', 'email', 'titulo', 'cuerpo', 'referencia'],
+    rows: rows.filter((r) => r.email).map((r) => [r.name ?? '', r.email ?? '', r.title, r.body, r.ref ?? '']),
+  }
+}
+
+// ── Progreso de un lote ─────────────────────────────────────────────────────
+
+export interface NotificationBatchSummary {
+  id: string
+  source: BatchSource
+  label: string
+  targetAction: string | null
+  createdAt: string
+  createdBy: string | null
+  items: number
+  /** Sin dispositivo: no se encolaron. */
+  noToken: number
+  /** Encolados que el cron todavía no procesó. */
+  pending: number
+  /** Procesados: ya son una notificación. */
+  processed: number
+  /** Rechazados por el backend (silenciados u otro motivo). */
+  rejected: number
+  /** De las procesadas: entregadas, leídas o fallidas según `notifications`. */
+  delivered: number
+  read: number
+  failed: number
+}
+
+export function readableBatchError(cause: unknown): string {
+  const raw = cause instanceof Error ? cause.message : String(cause)
+  if (raw.includes(NOTIFICATION_BATCH_UNAVAILABLE)) return 'Falta aplicar la migración 055 en esta base: el envío en lote no está disponible.'
+  if (raw.includes('DISPATCH_TABLE_MISSING')) return 'La base no tiene la tabla de envíos del backend (notification_dispatch_requests).'
+  if (raw.includes('USER_NOT_FOUND')) return 'Una de las personas ya no existe. Volvé a validar el archivo.'
+  if (raw.includes('DUPLICATE_BATCH_USER')) return 'Hay una persona repetida.'
+  if (raw.includes('INVALID_BATCH_TITLE')) return `Un título pasa los ${BATCH_TITLE_MAX} caracteres.`
+  if (raw.includes('INVALID_BATCH_BODY')) return `Un cuerpo pasa los ${BATCH_BODY_MAX} caracteres.`
+  if (raw.includes('BATCH_TOO_LARGE')) return `Hasta ${BATCH_MAX_ITEMS.toLocaleString('es-AR')} personas por envío.`
+  if (raw.includes('SFM_NOTHING_TO_SEND')) return 'No hay pendientes para mandar.'
+  return raw
+}

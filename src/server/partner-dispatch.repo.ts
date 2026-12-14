@@ -32,11 +32,12 @@ export async function partnerDispatchAvailability(opts: { signal?: AbortSignal }
 export async function dispatchPartnerFacts(quoteRequestId?: string): Promise<DispatchPartnerFactsResult> {
   const month = baMonthKey(new Date())
   const [partners, usage] = await Promise.all([
-    sql<{ id: string; tier: string | null; coverage_zone: string; hours: string | null; modality: string | null; whatsapp: string | null; vehicle_types: Array<string> | null }>(
+    sql<{ id: string; tier: string | null; coverage_zone: string; hours: string | null; modality: string | null; whatsapp: string | null; vehicle_types: Array<string> | null; latitude: number | string | null; longitude: number | string | null }>(
       `select p.id, p.tier::text as tier, p.coverage_zone, nullif(btrim(p.hours), '') as hours,
               nullif(btrim(p.modality), '') as modality, nullif(btrim(p.whatsapp), '') as whatsapp,
               -- Tipos de vehículo de la solicitud de alta: vacío = sin confirmar.
-              nullif(a.vehicle_types, '{}') as vehicle_types
+              nullif(a.vehicle_types, '{}') as vehicle_types,
+              p.latitude, p.longitude
          from partners p left join partner_applications a on a.id = p.application_id
         where p.status = 'active'`,
     ),
@@ -59,6 +60,8 @@ export async function dispatchPartnerFacts(quoteRequestId?: string): Promise<Dis
       whatsapp: p.whatsapp,
       usedThisMonth: n,
       vehicleTypes: p.vehicle_types,
+      location:
+        p.latitude !== null && p.longitude !== null ? { lat: Number(p.latitude), lng: Number(p.longitude) } : null,
     }
   }
   const requestVehicle = quoteRequestId ? await requestVehicleForBody(quoteRequestId) : null

@@ -335,6 +335,8 @@ export function PartnerCandidates({
                 placeholder="Elegí los servicios…"
                 searchPlaceholder="Buscar servicio…"
                 className="w-64"
+                contentClassName="w-[min(34rem,calc(100vw-2rem))]"
+                wrapLabels
               />
             </div>
           ) : null}

@@ -342,16 +342,61 @@ export interface DispatchRows {
 }
 
 /** Qué filas pinta la tarjeta, con la búsqueda y los descartes aplicados. */
+/** Distancia en línea recta (Haversine), la misma de «Derivar a un taller» (`listPartnerCandidates`). */
+export function haversineKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  const rad = (x: number) => (x * Math.PI) / 180
+  const dLat = rad(b.lat - a.lat)
+  const dLng = rad(b.lng - a.lng)
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)))
+}
+
+/**
+ * El km de un taller del borrador: el del backend si lo manda; si no, Haversine
+ * entre el taller y el punto del pedido (`quoteMapLocation`). `null` = el taller o
+ * el pedido no tienen ubicación; `undefined` = no se puede saber.
+ */
+export function resolvedDistanceKm(
+  c: { distanceKm?: number | null },
+  partner: { lat: number; lng: number } | null | undefined,
+  pedido: { lat: number; lng: number } | null,
+): number | null | undefined {
+  if (typeof c.distanceKm === 'number') return c.distanceKm
+  if (partner && pedido) return haversineKm(partner, pedido)
+  if (c.distanceKm === null || partner === null || pedido === null) return null
+  return undefined
+}
+
+/**
+ * Del más cerca al más lejos, como «Derivar a un taller»; sin distancia al
+ * final, en el orden en que vinieron (estable).
+ */
+export function sortByDistance<T>(rows: ReadonlyArray<T>, km: (row: T) => number | null | undefined): Array<T> {
+  return rows
+    .map((row, i) => ({ row, i, d: km(row) }))
+    .sort((a, b) => {
+      const ad = typeof a.d === 'number' ? a.d : Number.POSITIVE_INFINITY
+      const bd = typeof b.d === 'number' ? b.d : Number.POSITIVE_INFINITY
+      return ad === bd ? a.i - b.i : ad - bd
+    })
+    .map((x) => x.row)
+}
+
 export function dispatchRows(
   draft: Pick<DispatchDraft, 'candidates' | 'otherPartners' | 'excluded'>,
-  opts: { query: string; discarded: ReadonlyArray<string> },
+  opts: {
+    query: string
+    discarded: ReadonlyArray<string>
+    /** Si viene, «Otros talleres» se ordena por esta distancia (2026-12-14). */
+    distanceOf?: (c: DispatchCandidate) => number | null | undefined
+  },
 ): DispatchRows {
   const discarded = new Set(opts.discarded)
   const keep = (c: DispatchCandidate) => !discarded.has(c.partnerId) && matchesPartnerSearch(c.name, opts.query)
   const searching = normalizeForSearch(opts.query) !== ''
   return {
     suggested: draft.candidates.filter(keep),
-    others: draft.otherPartners.filter(keep),
+    others: opts.distanceOf ? sortByDistance(draft.otherPartners.filter(keep), opts.distanceOf) : draft.otherPartners.filter(keep),
     discardedRows: [...draft.candidates, ...draft.otherPartners].filter((c) => discarded.has(c.partnerId)),
     excludedMatches: searching ? draft.excluded.filter((x) => matchesPartnerSearch(x.name, opts.query)) : [],
   }
@@ -486,6 +531,8 @@ export interface DispatchPartnerFacts {
    * texto crudo). `null` = sin solicitud o sin respuesta: «sin confirmar».
    */
   vehicleTypes: Array<string> | null
+  /** Coordenadas del taller (el par o nada), para calcular el km cuando el backend no lo manda. */
+  location?: { lat: number; lng: number } | null
 }
 
 export interface DispatchPartnerFactsResult {

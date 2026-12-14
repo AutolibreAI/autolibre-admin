@@ -107,3 +107,18 @@ test('estados rotan y el avance cuenta', () => {
   assert.equal(P.nextTaskState('done'), 'pending')
   assert.deepEqual(P.progress(['a', 'b', 'c'], { a: 'done', b: 'in_progress' }), { total: 3, done: 1, inProgress: 1 })
 })
+
+// ── Contacto directo (2026-12-14) ───────────────────────────────────────────
+
+test('contacto directo: una tarea por hito, fuera de las otras secciones', () => {
+  const dc = { contactedOn: '2026-12-01', partners: [{ id: 'p1', name: 'Cajas Norte' }] }
+  const early = P.buildDailyPlan([facts({ id: 'd1', directContact: dc })], [], '2026-12-03')
+  assert.equal(early.directContacts.length, 0)
+  assert.equal(early.noProposals.length, 0)
+  const day7 = P.buildDailyPlan([facts({ id: 'd1', directContact: dc })], [], '2026-12-09')
+  assert.equal(day7.directContacts.length, 1)
+  assert.equal(day7.directContacts[0]!.tasks[0]!.key, 'd1:direct_followup:7')
+  assert.match(day7.directContacts[0]!.tasks[0]!.text, /Cajas Norte/)
+  assert.equal(day7.noProposals.length + day7.fewProposals.length + day7.admin.length, 0)
+  assert.ok(P.allTaskKeys(day7).includes('d1:direct_followup:7'))
+})

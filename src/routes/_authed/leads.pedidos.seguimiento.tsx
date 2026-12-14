@@ -294,7 +294,9 @@ function ContactCard({
 function OrderLine({ order: p, options, today }: { order: FollowupOrder; options: ReadonlyArray<PartnerOption>; today: string }) {
   const [open, setOpen] = useState(false)
   const ts = talleres(p)
-  const extra = p.elegido
+  const extra = p.directContact
+    ? ` · contacto directo: ${ts.join(', ')} (día ${p.directMilestone ?? '—'} del contacto, ${fmtFecha(p.directContact.contactedOn)})`
+    : p.elegido
     ? ` · eligió ${p.elegido}`
     : ts.length
       ? ` · ${ts.length} propuesta${ts.length > 1 ? 's' : ''}: ${ts.join(', ')}`
@@ -426,9 +428,18 @@ function ResultForm({ order: p, options, today }: { order: FollowupOrder; option
                   ))}
                 </optgroup>
               )}
+              {p.directContact && p.directContact.partners.length > 0 && (
+                <optgroup label="Talleres que se le pasaron (contacto directo)">
+                  {p.directContact.partners.map((x) => (
+                    <option key={x.id} value={`d:${x.id}`}>
+                      {x.name}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
               <optgroup label="Otro taller del directorio">
                 {options
-                  .filter((o) => !proposalPartners.has(o.id))
+                  .filter((o) => !proposalPartners.has(o.id) && !p.directContact?.partners.some((x) => x.id === o.id))
                   .map((o) => (
                     <option key={o.id} value={`d:${o.id}`}>
                       {o.name}

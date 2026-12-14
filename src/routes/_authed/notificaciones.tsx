@@ -40,6 +40,7 @@ const TABS = [
   { to: '/notificaciones/reglas', label: 'Reglas', exact: false },
   { to: '/notificaciones/calendario', label: 'Calendario', exact: false },
   { to: '/notificaciones/sinfotomultas', label: 'Sin Fotomultas', exact: false },
+  { to: '/notificaciones/csv', label: 'Envío desde CSV', exact: false },
   { to: '/notificaciones/automatizaciones', label: 'Automatizaciones', exact: false },
 ] as const
 

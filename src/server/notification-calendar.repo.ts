@@ -2,6 +2,7 @@ import '@tanstack/react-start/server-only'
 
 import { sql, sqlOne } from './db'
 import { INTERNAL_PREDICATE } from './ops.repo'
+import { notificationCapAvailable } from './notification-cap.repo'
 import {
   EXPIRY_SOURCE_LABELS,
   buildCalendar,
@@ -46,11 +47,16 @@ interface ScheduleRow {
 }
 
 async function audienceOf(conditions: unknown, requireDevice: boolean, excludeInternal: boolean): Promise<Array<string>> {
+  // Con la 056 el motor exige un dispositivo VIVO (sin tokens muertos): la
+  // proyección usa la misma función. Sin la 056, cualquier token, como la 034.
+  const device = (await notificationCapAvailable())
+    ? 'ops.user_has_live_device(u.id)'
+    : 'exists (select 1 from expo_push_tokens t where t.user_id = u.id)'
   const rows = await sql<{ id: string }>(
     `select a.id
        from ops.resolve_audience($1::jsonb) a(id)
        join users u on u.id = a.id
-      where (not $2 or exists (select 1 from expo_push_tokens t where t.user_id = u.id))
+      where (not $2 or ${device})
         and (not $3 or not ${INTERNAL_PREDICATE})`,
     [JSON.stringify(conditions ?? []), requireDevice, excludeInternal],
   )

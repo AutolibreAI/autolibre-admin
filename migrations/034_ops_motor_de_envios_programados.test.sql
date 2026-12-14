@@ -18,6 +18,15 @@ BEGIN;
 
 CREATE TEMP TABLE t_result (caso text, ok boolean, detalle text) ON COMMIT DROP;
 
+-- Con la 056 aplicada, el tope semanal global (default 3) cortaría a los mismos
+-- usuarios de esta suite después de unos ticks: acá se prueba el motor de la
+-- 034, así que el tope se lleva al máximo. El tope tiene su propia suite (056).
+DO $$ BEGIN
+  IF to_regclass('ops.notification_settings') IS NOT NULL THEN
+    EXECUTE 'UPDATE ops.notification_settings SET weekly_cap = 21';
+  END IF;
+END $$;
+
 CREATE OR REPLACE FUNCTION pg_temp.check(p_caso text, p_ok boolean, p_detalle text DEFAULT NULL)
 RETURNS void LANGUAGE sql AS $$
   INSERT INTO t_result VALUES (p_caso, coalesce(p_ok, false), p_detalle);

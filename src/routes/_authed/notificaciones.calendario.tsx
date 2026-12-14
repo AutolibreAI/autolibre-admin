@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { getNotificationCalendarFn } from '~/fn/notification-calendar'
+import { getSentHistoryFn } from '~/fn/notification-cap'
+import { DeadTokensDownload, SentHistorySection, WeeklyCapControl } from '~/components/NotificationCap'
 import { PageHeader, SsrTag } from '~/components/PageHeader'
 import { Input } from '~/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '~/components/ui/table'
@@ -22,7 +24,12 @@ export const Route = createFileRoute('/_authed/notificaciones/calendario')({
   validateSearch: calendarSearchSchema,
   loaderDeps: ({ search }) => search,
   ssr: 'data-only',
-  loader: ({ deps, abortController }) => getNotificationCalendarFn({ data: deps, signal: abortController.signal }),
+  loader: async ({ deps, abortController }) => {
+    const signal = abortController.signal
+    const sentPromise = getSentHistoryFn({ signal })
+    const calendar = await getNotificationCalendarFn({ data: deps, signal })
+    return { ...calendar, sent: await sentPromise }
+  },
   head: () => ({ meta: [{ title: 'Calendario de envíos — Notificaciones' }] }),
   component: CalendarPage,
 })
@@ -30,7 +37,7 @@ export const Route = createFileRoute('/_authed/notificaciones/calendario')({
 const WEEKDAYS = ['L', 'M', 'M', 'J', 'V', 'S', 'D']
 
 function CalendarPage() {
-  const { calendar: c, available } = Route.useLoaderData()
+  const { calendar: c, available, sent } = Route.useLoaderData()
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
   const [selected, setSelected] = useState<string | null>(null)
@@ -45,7 +52,7 @@ function CalendarPage() {
     <>
       <PageHeader
         title="Calendario de envíos"
-        subtitle="Proyección con la audiencia de hoy: reglas del panel activas + recordatorios de vencimiento (en días)"
+        subtitle="Proyección con la audiencia de hoy (reglas del panel activas + recordatorios de vencimiento) y lo que salió de verdad en los últimos 30 días"
         actions={<SsrTag>ssr: data-only</SsrTag>}
       />
 
@@ -55,6 +62,11 @@ function CalendarPage() {
           vencimientos.
         </p>
       ) : null}
+
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-4 rounded-lg border border-border bg-card p-4">
+        <WeeklyCapControl cap={sent.cap} available={sent.available.cap} />
+        <DeadTokensDownload />
+      </div>
 
       <div className="mb-4 flex flex-wrap items-end gap-4">
         <div className="flex items-center gap-1.5">
@@ -142,6 +154,8 @@ function CalendarPage() {
           )}
         </section>
       ) : null}
+
+      <SentHistorySection history={sent} />
 
       <section className="mb-6">
         <h2 className="mb-2 font-heading text-sm font-semibold">Por regla, en el mes (desde hoy)</h2>

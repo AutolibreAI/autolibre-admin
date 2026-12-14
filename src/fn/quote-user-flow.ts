@@ -11,6 +11,10 @@ import { declareQuoteUserOutcomeOnBehalf, selectQuoteProposalOnBehalf } from '~/
 import { closeQuoteRequest, quoteRequestsAvailability } from '~/server/quote-requests.repo'
 import { getQuoteUserFlowProvenance } from '~/server/quote-user-flow.repo'
 import { requestSignal } from '~/server/request'
+import { setQuoteFinalAmountSchema } from '~/lib/quote-final-amount'
+import { setQuoteFinalAmount } from '~/server/quote-final-amount.repo'
+import { attributePartnerFee } from '~/server/partner-fees.repo'
+import { readDirectContact } from '~/server/quote-direct-contact.repo'
 import { adminMiddleware } from './middleware'
 
 /**
@@ -69,15 +73,28 @@ export const declareQuoteUserOutcomeOnBehalfFn = createServerFn({ method: 'POST'
  * nada y quedaría la mitad. No son atómicas (una es HTTP, la otra SQL): si la
  * declaración entra y el cierre falla, el error lleva `QUOTE_RESOLVE_PARTIAL`
  * y la UI reintenta SÓLO el cierre.
+ *
+ * Desde el 2026-12-14 (053) también viaja, con «Fue», cuánto pagó y qué le
+ * hicieron (`finalAmount`): se escribe antes que todo lo demás.
  */
 export const resolveQuoteRequestSchema = z
   .object({
     quoteRequestId: z.uuid(),
     declaration: declareQuoteUserOutcomeOnBehalfSchema.optional(),
     close: closeQuoteRequestSchema.optional(),
+    /** Cuánto pagó y qué le hicieron (053), con «Fue». Se guarda PRIMERO. */
+    finalAmount: setQuoteFinalAmountSchema.optional(),
+    /**
+     * Contacto directo (054) cerrado como «Fue»: con cuál de los talleres que se
+     * le pasaron. Va a la atribución de Liquidaciones (038). Se valida en el
+     * handler que sea uno de los talleres pasados.
+     */
+    directPartnerId: z.uuid().optional(),
   })
   .superRefine((v, ctx) => {
-    if (!v.declaration && !v.close) ctx.addIssue({ code: 'custom', message: 'No hay nada para guardar.' })
+    if (v.finalAmount && v.finalAmount.quoteRequestId !== v.quoteRequestId)
+      ctx.addIssue({ code: 'custom', path: ['finalAmount'], message: 'El monto es de otro pedido.' })
+    if (!v.declaration && !v.close && !v.finalAmount && !v.directPartnerId) ctx.addIssue({ code: 'custom', message: 'No hay nada para guardar.' })
     if (v.declaration && v.declaration.quoteRequestId !== v.quoteRequestId)
       ctx.addIssue({ code: 'custom', path: ['declaration'], message: 'La declaración es de otro pedido.' })
     if (v.close && v.close.quoteRequestId !== v.quoteRequestId)
@@ -91,6 +108,18 @@ export const resolveQuoteRequestFn = createServerFn({ method: 'POST' })
   .handler(async ({ data, context }): Promise<{ declared: boolean; closed: boolean }> => {
     const signal = requestSignal()
     await assertQuoteRequestsAvailable(signal)
+    // Primero el monto (SQL de `ops`, idempotente y sin depender del estado): si
+    // falla, todavía no pasó nada más.
+    if (data.directPartnerId) {
+      const dc = await readDirectContact(data.quoteRequestId)
+      if (!dc || !dc.partners.some((p) => p.id === data.directPartnerId))
+        throw new Error('DIRECT_CONTACT_PARTNER_MISMATCH: ese taller no es uno de los que se le pasaron')
+      await attributePartnerFee(
+        { quoteRequestId: data.quoteRequestId, partnerId: data.directPartnerId, note: 'Contacto directo' },
+        context.user.id,
+      )
+    }
+    if (data.finalAmount) await setQuoteFinalAmount(data.finalAmount, context.user.id)
     let declared = false
     if (data.declaration) {
       await declareQuoteUserOutcomeOnBehalf(data.declaration, { signal })

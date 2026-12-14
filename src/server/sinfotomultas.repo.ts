@@ -2,6 +2,7 @@ import '@tanstack/react-start/server-only'
 
 import { sql, sqlOne } from './db'
 import { lastSignalSql } from '~/lib/activity'
+import { sinfotomultasDeliveryIssues } from './notification-batch.repo'
 import {
   isContracted,
   parseSfmCsv,
@@ -112,6 +113,7 @@ export async function sinfotomultasSegment(): Promise<SfmSegment> {
     [plates],
   )
   const iso = (v: Date | string | null) => (v === null ? null : v instanceof Date ? v.toISOString() : new Date(v).toISOString())
+  const issues = await sinfotomultasDeliveryIssues()
   const matched = new Set(rows.map((r) => r.plate))
   const leads: Array<SfmLead> = rows.map((r) => {
     const q = byPlate.get(r.plate)!
@@ -136,6 +138,7 @@ export async function sinfotomultasSegment(): Promise<SfmSegment> {
       state: (r.sfm_state ?? 'pending') as SfmState,
       stateBy: r.sfm_by,
       stateAt: iso(r.sfm_at),
+      deliveryIssue: issues.has(r.user_id),
     }
   })
   return {

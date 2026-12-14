@@ -67,3 +67,19 @@ test('progreso: personas escritas y las que ya salieron de la lista', () => {
   assert.equal(s.written, 2)
   assert.equal(s.resolved, 1)
 })
+
+// ── Contacto directo (2026-12-14) ───────────────────────────────────────────
+
+test('contacto directo: entra a los 3 días y el envío vale por hito', () => {
+  const dc = { contactedOn: '2026-12-01', partners: [{ id: 'p1', name: 'Cajas Norte' }] }
+  const o = order(9, { fecha: '2026-12-01', tel: '1177778888', directContact: dc, sentAt: '2026-12-04T15:00:00.000Z' })
+  assert.equal(F.buildFollowupContacts([o], '2026-12-02').length, 0)
+  const d3 = F.buildFollowupContacts([o], '2026-12-05')
+  assert.equal(d3.length, 1)
+  assert.equal(d3[0]!.sent, true)
+  assert.equal(d3[0]!.group, 'prop')
+  assert.match(d3[0]!.msg, /contacto de Cajas Norte/)
+  const d7 = F.buildFollowupContacts([o], '2026-12-08')
+  assert.equal(d7[0]!.sent, false)
+  assert.equal(d7[0]!.pedidos[0]!.directMilestone, 7)
+})

@@ -8,6 +8,8 @@ import {
 import { listNotificationCampaigns } from '~/fn/notifications'
 import { PageHeader, SsrTag } from '~/components/PageHeader'
 import { BroadcastComposer } from '~/components/BroadcastComposer'
+import { NotificationBatchList } from '~/components/NotificationBatches'
+import { listNotificationBatchesFn } from '~/fn/notification-batch'
 import { SortHeader } from '~/components/SortHeader'
 import { Badge } from '~/components/ui/badge'
 import { SearchInput } from '~/components/SearchInput'
@@ -37,8 +39,14 @@ import { cn } from '~/lib/utils'
 export const Route = createFileRoute('/_authed/notificaciones/envios/')({
   validateSearch: campaignSearchSchema,
   loaderDeps: ({ search }) => search,
-  loader: async ({ deps, abortController }) =>
-    listNotificationCampaigns({ data: deps, signal: abortController.signal }),
+  loader: async ({ deps, abortController }) => {
+    const [campaigns, batches] = await Promise.all([
+      listNotificationCampaigns({ data: deps, signal: abortController.signal }),
+      // Los envíos en lote (055), con su progreso. Si falla, la lista sigue.
+      listNotificationBatchesFn({ signal: abortController.signal }).catch(() => ({ available: false, batches: [] })),
+    ])
+    return { campaigns, batches }
+  },
   head: () => ({ meta: [{ title: 'Envíos — AutoLibre' }] }),
   component: CampaignsList,
 })
@@ -51,7 +59,7 @@ const TONE_CLASS: Record<NotificationStateTone, string> = {
 }
 
 function CampaignsList() {
-  const campaigns = Route.useLoaderData()
+  const { campaigns, batches } = Route.useLoaderData()
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
 
@@ -76,6 +84,17 @@ function CampaignsList() {
           </>
         }
       />
+
+      {batches.available && batches.batches.length > 0 ? (
+        <section className="mb-6">
+          <h2 className="mb-2 font-heading text-base font-semibold">Envíos en lote (personalizados)</h2>
+          <p className="mb-2 text-xs text-muted-foreground">
+            Sin Fotomultas y «Envío desde CSV»: un texto por persona. «En cola» espera el próximo tick del backend (hasta 15
+            minutos); procesados, aparecen también en la lista de abajo.
+          </p>
+          <NotificationBatchList batches={batches.batches.slice(0, 10)} />
+        </section>
+      ) : null}
 
       <div className="mb-4">
         <SearchInput

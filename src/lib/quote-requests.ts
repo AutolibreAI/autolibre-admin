@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { directContactInputSchema, type QuoteDirectContact } from '~/lib/quote-direct-contact'
 import { canonicalWhatsAppDigits } from '~/lib/partners'
 import { multiSelectParam } from '~/lib/catalog'
 import { QUOTE_SOURCE_GROUPS } from '~/lib/quote-source'
@@ -862,6 +863,11 @@ export const createQuoteRequestSchema = z.object({
   origin: z.enum(QUOTE_REQUEST_ORIGINS, { error: 'Elegí de dónde vino el pedido.' }),
   /** Campaña (046), opcional. Se normaliza en el SP; vacía = sin campaña. */
   campaign: campaignField.optional(),
+  /**
+   * «Contacto directo» (054, 2026-12-14): a quiénes se le pasó el contacto y
+   * cuándo. Con esto el alta además lo marca contactado y respondido.
+   */
+  directContact: directContactInputSchema.optional(),
 }).superRefine(checkTimingDate)
 export type CreateQuoteRequestInput = z.infer<typeof createQuoteRequestSchema>
 
@@ -1341,6 +1347,8 @@ export type QuoteRequestsListResult =
       summary: QuoteRequestStatusSummary
       /** 0120–0122 aplicadas: sin eso no hay conteo de propuestas ni slider. */
       proposalsAvailable: boolean
+      /** «Contacto directo» (054) de las filas que lo son, por id de pedido. */
+      directContacts: Record<string, QuoteDirectContact>
     }
 
 export type QuoteRequestDetailResult =

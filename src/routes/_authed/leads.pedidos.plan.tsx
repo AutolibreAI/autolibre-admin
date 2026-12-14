@@ -126,6 +126,14 @@ function DailyPlanPage() {
         </p>
       ) : null}
 
+      {data.plan.directContacts.length > 0 ? (
+        <PlanSection
+          title="Contactos directos: ¿contrató?"
+          hint="se le pasó el contacto de un taller; se pregunta a los 3, 7 y 14 días del contacto"
+          orders={data.plan.directContacts}
+          {...taskProps}
+        />
+      ) : null}
       <PlanSection
         title="1 · Sin propuestas"
         hint="arriba en rojo, los que no tienen red: todos los despachados lo rechazaron o no hay candidatos"

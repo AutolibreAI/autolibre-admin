@@ -25,6 +25,7 @@ import {
   readablePartnerDispatchError,
   readinessReasonLabel,
   readinessStatusLabel,
+  resolvedDistanceKm,
   type DispatchCandidate,
   type DispatchDraft,
   type DispatchPartnerFacts,
@@ -43,7 +44,7 @@ import {
   type DispatchedState,
   type OutreachDeclineReason,
 } from '~/lib/partner-dispatch'
-import { isDirectedQuote, requestedPartnerNames, type QuoteRequestDetail } from '~/lib/quote-requests'
+import { isDirectedQuote, quoteMapLocation, requestedPartnerNames, type QuoteRequestDetail } from '~/lib/quote-requests'
 import { Button } from '~/components/ui/button'
 import { Card, CardContent } from '~/components/ui/card'
 import { Checkbox } from '~/components/ui/checkbox'
@@ -92,9 +93,15 @@ import { cn } from '~/lib/utils'
  * lista se lea como «Talleres candidatos». Contexto y no prop: lo leen las filas
  * de las dos listas sin pasar por `DraftSection`. `null` = no se pudo leer.
  */
-const FactsContext = createContext<{ facts: DispatchPartnerFactsResult | null; publicNumber: number }>({
+const FactsContext = createContext<{
+  facts: DispatchPartnerFactsResult | null
+  publicNumber: number
+  /** El punto del pedido (`quoteMapLocation`), para el km de cada taller. */
+  pedidoPoint: { lat: number; lng: number } | null
+}>({
   facts: null,
   publicNumber: 0,
+  pedidoPoint: null,
 })
 
 export function PartnerDispatch({
@@ -109,8 +116,8 @@ export function PartnerDispatch({
   publicNumber: number
   data: PartnerDispatchResult
   facts: DispatchPartnerFactsResult | null
-  /** Sólo para saber si es un pedido dirigido: cambia la pista de `missing_location`. */
-  detail: Pick<QuoteRequestDetail, 'requestedPartners'>
+  /** Si es un pedido dirigido (cambia la pista de `missing_location`) y su punto, para el km. */
+  detail: Pick<QuoteRequestDetail, 'requestedPartners' | 'locationLatitude' | 'locationLongitude' | 'geocode'>
   /** Partners con una propuesta ACTIVA cargada en este pedido: su fila dice «Propuesta cargada». */
   proposalPartnerIds?: ReadonlyArray<string>
 }) {
@@ -137,7 +144,7 @@ export function PartnerDispatch({
   }
 
   return (
-    <FactsContext.Provider value={{ facts, publicNumber }}>
+    <FactsContext.Provider value={{ facts, publicNumber, pedidoPoint: quoteMapLocation(detail) }}>
     <Card className="mb-4">
       <CardContent className="space-y-4 pt-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -310,7 +317,10 @@ function DraftSection({
 
   // Sugeridos primero, después los otros: es también el orden de `partnerIds`.
   const selectable = [...draft.candidates, ...draft.otherPartners]
-  const rows = dispatchRows(draft, { query, discarded })
+  const { facts: ctxFacts, pedidoPoint } = useContext(FactsContext)
+  const distanceOf = (c: DispatchCandidate) =>
+    resolvedDistanceKm(c, ctxFacts?.byPartner[c.partnerId]?.location, pedidoPoint)
+  const rows = dispatchRows(draft, { query, discarded, distanceOf })
   const searching = query.trim() !== ''
 
   const selectionKey = [...selected].sort().join(',')
@@ -543,8 +553,9 @@ function DraftSection({
             Otros talleres ({formatInt(rows.others.length)})
           </summary>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Activos, fuera de los 5 km, sin el rubro pedido o sin ubicación, del más cercano al más lejano. Se pueden
-            elegir igual que los sugeridos.
+            Activos, fuera de los 5 km, sin el rubro pedido o sin ubicación, ordenados como en «Derivar a un taller»: del
+            más cercano al más lejano, los sin ubicación al final. Los rubros son los del pedido (los corregidos a mano, si
+            los hay). Se pueden elegir igual que los sugeridos.
           </p>
           {rows.others.length === 0 ? (
             <p className="text-sm text-muted-foreground">
@@ -677,8 +688,11 @@ function CandidateRow({
   /** Esconderlo de la lista (del cliente, sin motivo). `null` = no se ofrece. */
   onDiscard: (() => void) | null
 }) {
-  const { facts, publicNumber } = useContext(FactsContext)
+  const { facts, publicNumber, pedidoPoint } = useContext(FactsContext)
   const f = facts?.byPartner[c.partnerId] ?? null
+  // El km del backend o, si no lo manda, Haversine con las coordenadas del taller.
+  const km = resolvedDistanceKm(c, f?.location, pedidoPoint)
+  const covers = c.coveredRubros.length > 0
   const remote = f ? isRemoteModality(f.modality) : false
   const whatsAppUrl = f?.whatsapp ? partnerWhatsAppUrl(f.whatsapp, c.name, quotePublicCode(publicNumber)) : null
 
@@ -746,11 +760,24 @@ function CandidateRow({
           <span
             className={cn(
               'inline-flex items-center gap-1 text-xs tabular-nums',
-              c.distanceKm === null || c.distanceKm === undefined ? 'text-muted-foreground' : 'text-foreground',
+              typeof km === 'number' ? 'text-foreground' : 'text-muted-foreground',
             )}
           >
             <MapPin className="size-3" aria-hidden />
-            {formatDispatchDistance(c)}
+            {formatDispatchDistance({ distanceKm: km, distanceBucket: c.distanceBucket })}
+          </span>
+          {/* La marca de rubro, a la altura del km: se lee de una pasada al recorrer la lista. */}
+          <span
+            className={cn(
+              'rounded-full border px-1.5 text-[11px] leading-4',
+              covers
+                ? c.coversAllRubros
+                  ? 'border-brand/30 bg-brand-soft text-brand'
+                  : 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow'
+                : 'border-status-red/30 bg-status-red-bg text-status-red',
+            )}
+          >
+            {covers ? (c.coversAllRubros ? 'Cubre el rubro' : 'Cubre en parte') : 'No cubre el rubro'}
           </span>
           <div className="flex items-center gap-1">
             {whatsAppUrl ? (

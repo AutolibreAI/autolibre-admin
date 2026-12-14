@@ -1,6 +1,16 @@
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { Check, PhoneCall, UserRound, Users } from 'lucide-react'
+import { setQuoteFinalAmountFn } from '~/fn/quote-final-amount'
+import { parseAmount, amountToInput } from '~/lib/amounts'
+import {
+  WORK_DONE_TEXT_MAX,
+  compareBudgetToPaid,
+  formatPct,
+  readableFinalAmountError,
+  type QuoteFinalAmountResult,
+  type SetQuoteFinalAmountInput,
+} from '~/lib/quote-final-amount'
 import {
   QUOTE_NOT_HIRED_NOTE_MAX,
   QUOTE_NOT_HIRED_REASONS,
@@ -47,9 +57,13 @@ import { Button } from '~/components/ui/button'
 import { Card, CardContent } from '~/components/ui/card'
 import { Input } from '~/components/ui/input'
 import { Textarea } from '~/components/ui/textarea'
-import { formatDateTime } from '~/lib/format'
+import { formatArs, formatDateTime } from '~/lib/format'
 import { cn } from '~/lib/utils'
 import type { QuoteProposal } from '~/lib/quote-proposals'
+import { directContactPartnerNames, type QuoteDirectContact } from '~/lib/quote-direct-contact'
+
+/** Los motivos de «Resultado y cierre»: todos los del operador menos «Duplicado», que tiene su propio paso. */
+const RESOLUTION_CLOSE_REASONS = OPERATOR_CLOSE_REASONS.filter((r) => r !== 'duplicate')
 
 const isOpenQuoteStatus = (status: string) =>
   (OPEN_QUOTE_REQUEST_STATUSES as ReadonlyArray<string>).includes(status)
@@ -301,20 +315,33 @@ export function MarkProposalSelectedButton({
  * y, si el pedido lo admite, «Declarar si fue». Con cuenta o sin ella: sin
  * cuenta sólo cambia la explicación (no hay app desde la que lo declare).
  */
+/** Lo mínimo del pedido que necesita «Resultado y cierre»: lo tienen la ficha y la fila del tablero. */
+export type QuoteResolveFacts = Pick<
+  QuoteRequestDetail,
+  'id' | 'createdAt' | 'userOutcome' | 'outcome' | 'userId' | 'status' | 'answeredAt' | 'closeReasonCode'
+>
+
 export function QuoteUserOutcomeCard({
   detail: d,
   provenance,
   selectedProposal,
+  finalAmount,
+  spendNoCharge = null,
+  directContact = null,
 }: {
   detail: QuoteRequestDetail
   provenance: QuoteUserFlowProvenance
-  /** La propuesta elegida, como contexto («taller: X»). */
+  /** La propuesta elegida, como contexto («taller: X») y como «Presupuestado». */
   selectedProposal: QuoteProposal | null
+  /** Cuánto pagó y qué le hicieron (053). `null` si no se pudo leer. */
+  finalAmount: QuoteFinalAmountResult | null
+  /** «¿Gastó?» de la 051, para lo cargado antes de la 053 (sin monto). */
+  spendNoCharge?: boolean | null
+  /** Contacto directo (054): al cerrar «Fue», con cuál de esos talleres. */
+  directContact?: QuoteDirectContact | null
 }) {
   const hasAccount = d.userId !== null
-  const open = isOpenQuoteStatus(d.status)
-  const declarable = canDeclareOutcomeOnBehalf(d)
-  const choices = availableResolutionChoices({ open, declarable })
+  const went = d.outcome === 'hired' || d.userOutcome === 'hired'
 
   return (
     <Card className="mb-4">
@@ -327,7 +354,7 @@ export function QuoteUserOutcomeCard({
           <p className="mt-0.5 max-w-prose text-sm text-muted-foreground">
             ¿Fue al taller? Lo que te dijo la persona se carga en su nombre y, en el mismo paso, cierra el pedido
             {hasAccount ? ' (si ya lo declaró en la app, arranca con eso)' : ''}. «Todavía no fue» no cierra nada. La
-            reseña del taller la deja ella sola, nunca el equipo.
+            reseña del taller la deja ella sola, nunca el equipo. Un duplicado se cierra aparte, abajo.
           </p>
         </div>
 
@@ -363,25 +390,278 @@ export function QuoteUserOutcomeCard({
           </div>
         </dl>
 
-        {choices.length > 0 ? (
-          <ResolveForm
-            key={d.id}
-            detail={d}
-            provenance={provenance}
-            selectedProposal={selectedProposal}
-            open={open}
-            declarable={declarable}
-            choices={choices}
+        {went || (finalAmount?.available && (finalAmount.finalAmount !== null || finalAmount.workDoneText)) ? (
+          <QuoteFinalAmountBlock
+            quoteRequestId={d.id}
+            finalAmount={finalAmount}
+            budget={selectedProposal ? { min: selectedProposal.amountMin, max: selectedProposal.amountMax } : null}
+            spendNoCharge={spendNoCharge}
           />
-        ) : (
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            {d.closeReasonCode === 'cancelled_by_user'
-              ? 'La persona canceló el pedido desde la app: no hay resultado que declarar.'
-              : 'El pedido está cerrado y nunca se le respondió: no hay resultado que declarar.'}
-          </p>
-        )}
+        ) : null}
+
+        <QuoteResolvePanel
+          facts={d}
+          provenance={provenance}
+          selectedProposalName={selectedProposal ? selectedProposal.providerName : null}
+          finalAmount={finalAmount}
+          directContact={directContact}
+        />
       </CardContent>
     </Card>
+  )
+}
+
+/**
+ * El paso de «Resultado y cierre», sin la tarjeta: lo montan la ficha y el
+ * recuadro de cierre del tablero (2026-12-14), así los dos caminos cargan lo
+ * mismo (resultado, fecha, motivo, monto final).
+ */
+export function QuoteResolvePanel({
+  facts: d,
+  provenance,
+  selectedProposalName,
+  finalAmount,
+  directContact = null,
+  startExpanded = false,
+  onDone,
+  onCancel,
+}: {
+  facts: QuoteResolveFacts
+  provenance: QuoteUserFlowProvenance
+  /** `null` = no hay elegida; `undefined` = no se sabe (el tablero no la lee). */
+  selectedProposalName: string | null | undefined
+  finalAmount: QuoteFinalAmountResult | null
+  directContact?: QuoteDirectContact | null
+  startExpanded?: boolean
+  onDone?: (text: string) => void
+  onCancel?: () => void
+}) {
+  const open = isOpenQuoteStatus(d.status)
+  const declarable = canDeclareOutcomeOnBehalf(d)
+  const choices = availableResolutionChoices({ open, declarable })
+  if (choices.length === 0)
+    return (
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        {d.closeReasonCode === 'cancelled_by_user'
+          ? 'La persona canceló el pedido desde la app: no hay resultado que declarar.'
+          : d.closeReasonCode === 'duplicate'
+            ? 'Cerrado como duplicado: no hay resultado que declarar.'
+            : 'El pedido está cerrado y nunca se le respondió: no hay resultado que declarar.'}
+      </p>
+    )
+  return (
+    <ResolveForm
+      key={d.id}
+      detail={d}
+      provenance={provenance}
+      selectedProposalName={selectedProposalName}
+      finalAmount={finalAmount}
+      directContact={directContact}
+      open={open}
+      declarable={declarable}
+      choices={choices}
+      startExpanded={startExpanded}
+      onDone={onDone}
+      onCancel={onCancel}
+    />
+  )
+}
+
+/**
+ * «Presupuestado» vs «Pagó» (053) y qué le hicieron, con «Editar» para
+ * corregirlo sin pasar por el cierre. Monto 0 = «Fue · no gastó» (reemplaza a la
+ * tarjeta «¿Gastó en el taller?» de la 051, que el SP sigue llenando).
+ */
+function QuoteFinalAmountBlock({
+  quoteRequestId,
+  finalAmount,
+  budget,
+  spendNoCharge,
+}: {
+  quoteRequestId: string
+  finalAmount: QuoteFinalAmountResult | null
+  budget: { min: number | null; max: number | null } | null
+  spendNoCharge: boolean | null
+}) {
+  const router = useRouter()
+  const formId = useId()
+  const [editing, setEditing] = useState(false)
+  const [amount, setAmount] = useState('')
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  if (!finalAmount) return null
+  if (!finalAmount.available)
+    return <p className="text-xs text-status-yellow">Falta aplicar la migración 053: no se puede cargar cuánto pagó.</p>
+
+  const paid = finalAmount.finalAmount
+  const cmp = compareBudgetToPaid(budget, paid)
+  const budgetText =
+    budget && (budget.min !== null || budget.max !== null)
+      ? budget.min !== null && budget.max !== null && budget.min !== budget.max
+        ? `${formatArs(budget.min)} a ${formatArs(budget.max)}`
+        : formatArs((budget.min ?? budget.max) as number)
+      : null
+
+  async function save() {
+    const parsed = amount.trim() === '' ? null : parseAmount(amount)
+    if (amount.trim() !== '' && parsed === null) {
+      setError('El monto no se entiende. Escribilo como 185.000 o 185000.')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      await setQuoteFinalAmountFn({ data: { quoteRequestId, finalAmount: parsed, workDoneText: text.trim() || null } })
+      setEditing(false)
+      await router.invalidate()
+    } catch (cause) {
+      setError(readableFinalAmountError(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="rounded-md border border-border p-3">
+      <dl className="grid gap-3 text-sm sm:grid-cols-3">
+        <div>
+          <dt className="mb-0.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">Presupuestado</dt>
+          <dd className="tabular-nums">{budgetText ?? <span className="text-muted-foreground">sin propuesta elegida</span>}</dd>
+        </div>
+        <div>
+          <dt className="mb-0.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">Pagó</dt>
+          <dd className="tabular-nums">
+            {paid === null ? (
+              <span className="text-muted-foreground">
+                {spendNoCharge === true ? 'no gastó (sin monto)' : spendNoCharge === false ? 'gastó (sin monto)' : 'no se sabe'}
+              </span>
+            ) : paid === 0 ? (
+              'No gastó ($ 0)'
+            ) : (
+              formatArs(paid)
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt className="mb-0.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">Diferencia</dt>
+          <dd className="tabular-nums">
+            {cmp.kind === 'within' ? (
+              'dentro de lo presupuestado'
+            ) : (cmp.kind === 'above' || cmp.kind === 'below') && cmp.pct !== null ? (
+              <span className={cn(cmp.kind === 'above' ? 'text-status-red' : 'text-status-green')}>
+                {formatPct(cmp.pct)} {cmp.kind === 'above' ? 'más' : 'menos'}
+              </span>
+            ) : (
+              <span className="text-muted-foreground">—</span>
+            )}
+          </dd>
+        </div>
+      </dl>
+      {finalAmount.workDoneText ? (
+        <p className="mt-2 whitespace-pre-wrap text-sm">
+          <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Qué le hicieron: </span>
+          {finalAmount.workDoneText}
+        </p>
+      ) : null}
+      {finalAmount.setAt ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          Cargado por {finalAmount.setByEmail ?? 'el equipo'}, {formatDateTime(finalAmount.setAt)} UTC.
+        </p>
+      ) : null}
+
+      {editing ? (
+        <div className="mt-3 space-y-2">
+          <FinalAmountFields formId={formId} amount={amount} onAmount={setAmount} text={text} onText={setText} />
+          {error ? <ErrorText>{error}</ErrorText> : null}
+          <div className="flex gap-2">
+            <Button type="button" size="sm" disabled={busy} onClick={() => void save()}>
+              {busy ? 'Guardando…' : 'Guardar'}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(false)}>
+              Cancelar
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="mt-2 h-7 px-2 text-xs"
+          onClick={() => {
+            setAmount(paid !== null ? amountToInput(paid) : '')
+            setText(finalAmount.workDoneText ?? '')
+            setError(null)
+            setEditing(true)
+          }}
+        >
+          {paid === null && !finalAmount.workDoneText ? 'Cargar cuánto pagó' : 'Editar'}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/** Los dos campos de «Fue»: monto (con «No gastó» = $0) y qué le hicieron. */
+function FinalAmountFields({
+  formId,
+  amount,
+  onAmount,
+  text,
+  onText,
+}: {
+  formId: string
+  amount: string
+  onAmount: (v: string) => void
+  text: string
+  onText: (v: string) => void
+}) {
+  return (
+    <div className="grid gap-3 rounded-md border border-brand/30 bg-brand-soft p-3 sm:grid-cols-2">
+      <div>
+        <label htmlFor={`${formId}-final-amount`} className="mb-1 block text-sm font-medium">
+          ¿Cuánto terminó pagando?
+        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            id={`${formId}-final-amount`}
+            inputMode="decimal"
+            value={amount}
+            onChange={(e) => onAmount(e.target.value)}
+            placeholder="$ 185.000"
+            className="w-40 bg-card tabular-nums"
+          />
+          <Button
+            type="button"
+            size="sm"
+            variant={amount.trim() === '0' ? 'default' : 'outline'}
+            onClick={() => onAmount('0')}
+            className="h-8 text-xs"
+          >
+            No gastó ($ 0)
+          </Button>
+        </div>
+        <p className="mt-1 text-xs text-muted-foreground">
+          En pesos. No pisa el monto de la propuesta: se guardan los dos. Vacío = no se sabe.
+        </p>
+      </div>
+      <div>
+        <label htmlFor={`${formId}-work-done`} className="mb-1 block text-sm font-medium">
+          ¿Qué le terminaron haciendo?
+        </label>
+        <Textarea
+          id={`${formId}-work-done`}
+          value={text}
+          maxLength={WORK_DONE_TEXT_MAX}
+          rows={2}
+          onChange={(e) => onText(e.target.value)}
+          placeholder="Cambio de pastillas y rectificado de discos"
+          className="bg-card text-sm"
+        />
+      </div>
+    </div>
   )
 }
 
@@ -409,18 +689,30 @@ function readableResolveError(cause: unknown): ResolveError {
 function ResolveForm({
   detail: d,
   provenance,
-  selectedProposal,
+  selectedProposalName,
+  finalAmount,
+  directContact,
   open,
   declarable,
   choices,
+  startExpanded,
+  onDone,
+  onCancel,
 }: {
-  detail: QuoteRequestDetail
+  detail: QuoteResolveFacts
   provenance: QuoteUserFlowProvenance
-  selectedProposal: QuoteProposal | null
+  selectedProposalName: string | null | undefined
+  finalAmount: QuoteFinalAmountResult | null
+  directContact: QuoteDirectContact | null
   open: boolean
   declarable: boolean
   choices: ReadonlyArray<QuoteResolutionChoice>
+  startExpanded: boolean
+  onDone?: (text: string) => void
+  onCancel?: () => void
 }) {
+  // Monto final y qué le hicieron (053), sólo con «Fue» y con la migración aplicada.
+  const finalAmountAvailable = finalAmount?.available === true
   // Sin las columnas del motivo en la base (migración del backend aparte), el
   // formulario no los ofrece ni los manda: un backend viejo los rechazaría.
   const notHiredAvailable = provenance.available && provenance.notHired.available
@@ -438,6 +730,12 @@ function ResolveForm({
   const [notHiredNote, setNotHiredNote] = useState('')
   const [closeReason, setCloseReason] = useState<OperatorCloseReason | null>(null)
   const [threadNote, setThreadNote] = useState('')
+  const [paidInput, setPaidInput] = useState('')
+  // Contacto directo: con cuál taller fue. Con uno solo, ése.
+  const [directPartnerId, setDirectPartnerId] = useState<string>(
+    directContact && directContact.partners.length === 1 ? (directContact.partners[0]?.id ?? '') : '',
+  )
+  const [workDone, setWorkDone] = useState('')
   const [confirming, setConfirming] = useState(false)
   const [invalid, setInvalid] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -451,6 +749,7 @@ function ResolveForm({
   const [bounds, setBounds] = useState<{ min: string; max: string } | null>(null)
 
   const plan = choice ? quoteResolutionPlan(choice, { open, declarable }) : null
+
 
   function choose(c: QuoteResolutionChoice) {
     setChoice(c)
@@ -473,6 +772,8 @@ function ResolveForm({
     setPerformedOn(d.userOutcome === 'hired' && currentPerformedOn ? currentPerformedOn : '')
     setCloseReason(null)
     setThreadNote('')
+    setPaidInput(finalAmount?.available && finalAmount.finalAmount !== null ? amountToInput(finalAmount.finalAmount) : '')
+    setWorkDone(finalAmount?.available ? (finalAmount.workDoneText ?? '') : '')
     setInvalid(null)
     setError(null)
     setDone(null)
@@ -484,6 +785,12 @@ function ResolveForm({
     setExpanded(true)
   }
 
+  // En el tablero el recuadro ya es el paso: arranca abierto (en el navegador,
+  // por el «hoy» de los límites de fecha).
+  useEffect(() => {
+    if (startExpanded) start()
+  }, [])
+
   async function send(payload: ResolveQuoteRequestInput) {
     if (inFlight.current) return
     inFlight.current = true
@@ -494,14 +801,17 @@ function ResolveForm({
       const result = await resolveQuoteRequestFn({ data: payload })
       setExpanded(false)
       setSent(null)
-      setDone(
+      const text =
         result.declared && result.closed
           ? 'Se guardó lo que dijo la persona y se cerró el pedido.'
           : result.closed
             ? 'Pedido cerrado.'
-            : 'Se guardó lo que dijo la persona. El pedido sigue abierto.',
-      )
+            : result.declared
+              ? 'Se guardó lo que dijo la persona. El pedido sigue abierto.'
+              : 'Se guardó cuánto pagó.'
+      setDone(text)
       await router.invalidate()
+      onDone?.(text)
     } catch (cause) {
       const readable = readableResolveError(cause)
       setError(readable)
@@ -543,6 +853,18 @@ function ResolveForm({
       }
       declaration = parsed.data
     }
+    let final: SetQuoteFinalAmountInput | undefined
+    if (choice === 'hired' && finalAmountAvailable) {
+      const parsedPaid = paidInput.trim() === '' ? null : parseAmount(paidInput)
+      if (paidInput.trim() !== '' && parsedPaid === null) {
+        setInvalid('El monto que pagó no se entiende. Escribilo como 185.000 o 185000.')
+        return null
+      }
+      const before = finalAmount?.available ? finalAmount : null
+      const changed =
+        parsedPaid !== (before?.finalAmount ?? null) || (workDone.trim() || null) !== (before?.workDoneText ?? null)
+      if (changed) final = { quoteRequestId: d.id, finalAmount: parsedPaid, workDoneText: workDone.trim() || null }
+    }
     let close: ResolveQuoteRequestInput['close']
     if (plan.close) {
       if (!closeReason) {
@@ -558,7 +880,12 @@ function ResolveForm({
       }
     }
     setInvalid(null)
-    return { quoteRequestId: d.id, declaration, close }
+    const direct = choice === 'hired' && directContact && directPartnerId ? directPartnerId : undefined
+    if (!declaration && !close && !final && !direct) {
+      setInvalid('No hay nada para guardar.')
+      return null
+    }
+    return { quoteRequestId: d.id, declaration, close, finalAmount: final, directPartnerId: direct }
   }
 
   function submit() {
@@ -597,14 +924,18 @@ function ResolveForm({
   return (
     <div className="space-y-3 rounded-md border border-border p-3">
       <p className="text-xs leading-relaxed text-muted-foreground">
-        {selectedProposal ? (
+        {directContact ? (
           <>
-            Taller: <span className="font-medium text-foreground">{selectedProposal.providerName}</span> (la propuesta
-            elegida).{' '}
+            Contacto directo: se le pasó el contacto de{' '}
+            <span className="font-medium text-foreground">{directContactPartnerNames(directContact)}</span>.{' '}
           </>
-        ) : (
+        ) : selectedProposalName ? (
+          <>
+            Taller: <span className="font-medium text-foreground">{selectedProposalName}</span> (la propuesta elegida).{' '}
+          </>
+        ) : selectedProposalName === null ? (
           'No hay propuesta elegida. Si fue a un taller que no estaba entre las propuestas, contalo en la nota. '
-        )}
+        ) : null}
         Queda cargado a tu nombre.
       </p>
 
@@ -658,6 +989,44 @@ function ResolveForm({
           </div>
         ) : null}
 
+        {choice === 'hired' && directContact && directContact.partners.length > 0 ? (
+          <div>
+            <label htmlFor={`${formId}-direct-partner`} className="mb-1 block text-sm font-medium">
+              ¿Con cuál taller lo hizo?
+            </label>
+            <select
+              id={`${formId}-direct-partner`}
+              value={directPartnerId}
+              onChange={(e) => setDirectPartnerId(e.target.value)}
+              className="h-8 w-full max-w-xs rounded-md border border-input bg-background px-2 text-sm"
+            >
+              <option value="">No se sabe / con otro</option>
+              {directContact.partners.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Contacto directo: el taller elegido queda atribuido en Liquidaciones (se cobra igual que cualquier trabajo
+              confirmado, salvo que sea su taller de cabecera).
+            </p>
+          </div>
+        ) : null}
+
+        {choice === 'hired' && finalAmountAvailable ? (
+          <FinalAmountFields
+            formId={formId}
+            amount={paidInput}
+            onAmount={(v) => {
+              setPaidInput(v)
+              setInvalid(null)
+            }}
+            text={workDone}
+            onText={setWorkDone}
+          />
+        ) : null}
+
         {choice === 'not_hired' && willDeclare && notHiredAvailable ? (
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
@@ -705,7 +1074,8 @@ function ResolveForm({
             <div>
               <p className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Motivo del cierre</p>
               <div className="flex flex-wrap gap-2">
-                {OPERATOR_CLOSE_REASONS.map((r) => (
+                {/* «Duplicado» va aparte: «Cerrar como duplicado» (2026-12-14). */}
+                {RESOLUTION_CLOSE_REASONS.map((r) => (
                   <Chip key={r} active={closeReason === r} onClick={() => setCloseReason(r)}>
                     {quoteCloseReasonLabel(r)}
                   </Chip>
@@ -745,7 +1115,14 @@ function ResolveForm({
             )}{' '}
             el pedido, y es definitivo: no se reabre y no admite más notas. Motivo:{' '}
             <strong>{closeReason ? quoteCloseReasonLabel(closeReason) : '—'}</strong> · Resultado:{' '}
-            <strong>{plan.operatorOutcome ? quoteOutcomeLabel(plan.operatorOutcome) : 'Sin preguntar'}</strong>.
+            <strong>{plan.operatorOutcome ? quoteOutcomeLabel(plan.operatorOutcome) : 'Sin preguntar'}</strong>
+            {choice === 'hired' && paidInput.trim() !== '' && parseAmount(paidInput) !== null ? (
+              <>
+                {' '}
+                · Pagó: <strong>{parseAmount(paidInput) === 0 ? 'no gastó' : formatArs(parseAmount(paidInput) as number)}</strong>
+              </>
+            ) : null}
+            .
           </p>
         </div>
       ) : null}
@@ -775,7 +1152,7 @@ function ResolveForm({
           size="sm"
           variant="ghost"
           disabled={busy}
-          onClick={() => (confirming ? setConfirming(false) : setExpanded(false))}
+          onClick={() => (confirming ? setConfirming(false) : onCancel ? onCancel() : setExpanded(false))}
         >
           {confirming ? 'Volver' : 'Cancelar'}
         </Button>

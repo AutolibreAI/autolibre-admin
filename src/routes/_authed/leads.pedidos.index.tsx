@@ -36,6 +36,7 @@ import {
 import { QuoteRequestComposer } from '~/components/QuoteRequestComposer'
 import { whatsappOptInMock } from '~/mocks/quote-whatsapp-opt-in'
 import { QuoteBoard } from '~/components/QuoteBoard'
+import { directContactPartnerNames, type QuoteDirectContact } from '~/lib/quote-direct-contact'
 import { SearchInput } from '~/components/SearchInput'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '~/components/ui/table'
 import { formatArs, formatDateTime, formatInt } from '~/lib/format'
@@ -119,7 +120,7 @@ function Pedidos() {
     )
   }
 
-  const { rows, summary, proposalsAvailable } = result
+  const { rows, summary, proposalsAvailable, directContacts } = result
 
   // `resetScroll: false`: tocar un chip no tiene por qué mandarte al tope — mismo
   // arreglo que `partners.cobertura.tsx`.
@@ -350,7 +351,7 @@ function Pedidos() {
       </div>
 
       {board ? (
-        <QuoteBoard rows={rows} />
+        <QuoteBoard rows={rows} directContacts={directContacts} />
       ) : rows.length === 0 ? (
         <p className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground">
           {summary.total === 0
@@ -381,7 +382,7 @@ function Pedidos() {
             </TableHeader>
             <TableBody>
               {rows.map((r) => (
-                <QuoteRow key={r.id} row={r} />
+                <QuoteRow key={r.id} row={r} directContact={directContacts[r.id] ?? null} />
               ))}
             </TableBody>
           </Table>
@@ -470,7 +471,7 @@ function Muted({ children = '—' }: { children?: string }) {
   return <span className="text-muted-foreground/50">{children}</span>
 }
 
-function QuoteRow({ row }: { row: QuoteRequestListItem }) {
+function QuoteRow({ row, directContact }: { row: QuoteRequestListItem; directContact: QuoteDirectContact | null }) {
   const cancelledByUser = row.closeReasonCode === 'cancelled_by_user'
 
   return (
@@ -486,6 +487,17 @@ function QuoteRow({ row }: { row: QuoteRequestListItem }) {
         </Link>
         {row.enteredManually ? (
           <div className="mt-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">A mano</div>
+        ) : null}
+        {directContact ? (
+          <div
+            className="mt-0.5 text-[10px] font-medium uppercase tracking-wider text-brand"
+            title={`Se le pasó el contacto de ${directContactPartnerNames(directContact)}`}
+          >
+            Contacto directo
+            <span className="block normal-case tracking-normal text-muted-foreground">
+              {directContactPartnerNames(directContact)}
+            </span>
+          </div>
         ) : null}
         {row.photoCount ? (
           <div className="mt-0.5 inline-flex items-center gap-1 text-xs text-foreground" title="Fotos adjuntas al pedido">

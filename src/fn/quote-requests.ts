@@ -35,6 +35,10 @@ import { classifyQuoteRequest, requestQuoteRequestGeocode } from '~/server/backe
 import { requestSignal } from '~/server/request'
 import { autoIdentifyIfCached } from '~/server/quote-vehicle-fill'
 import { quoteProposalsAvailability } from '~/server/quote-proposals.repo'
+import { findQuoteRequestIdByNumber } from '~/server/partner-prospects.repo'
+import { parseQuoteCode, quoteCodeLookupSchema } from '~/lib/partner-prospects'
+import { readDirectContact, readDirectContacts } from '~/server/quote-direct-contact.repo'
+import type { QuoteDirectContact } from '~/lib/quote-direct-contact'
 import { adminMiddleware } from './middleware'
 import type {
   QuoteRequestDetailResult,
@@ -80,8 +84,15 @@ export const listQuoteRequestsFn = createServerFn({ method: 'GET' })
       quoteRequestStatusSummary({ signal }),
       quoteProposalsAvailability({ signal }),
     ])
-    return { availability, rows, summary, proposalsAvailable }
+    const direct = await readDirectContacts(rows.map((r) => r.id))
+    return { availability, rows, summary, proposalsAvailable, directContacts: Object.fromEntries(direct) }
   })
+
+/** El «contacto directo» de un pedido (054): talleres y fecha. `null` si no lo es (o sin la 054). */
+export const getQuoteDirectContactFn = createServerFn({ method: 'GET' })
+  .middleware([adminMiddleware])
+  .validator(quoteRequestIdSchema)
+  .handler(async ({ data }): Promise<QuoteDirectContact | null> => readDirectContact(data.quoteRequestId))
 
 /**
  * La sección Pedidos de `/metricas`: cuatro series sobre el mismo universo
@@ -176,6 +187,23 @@ export const closeQuoteRequestFn = createServerFn({ method: 'POST' })
     const signal = requestSignal()
     await assertQuoteRequestsAvailable(signal)
     return closeQuoteRequest(data, context.user.id, { signal })
+  })
+
+/**
+ * Un pedido por su código público (`AL-1234`, `al 1234` o `1234`). Lo usa
+ * «Cerrar como duplicado» para validar el AL del original antes de escribirlo en
+ * la nota. `null` = no existe (o no hay tabla de pedidos).
+ */
+export const findQuoteRequestByCodeFn = createServerFn({ method: 'GET' })
+  .middleware([adminMiddleware])
+  .validator(quoteCodeLookupSchema)
+  .handler(async ({ data }): Promise<{ id: string; code: string } | null> => {
+    const signal = requestSignal()
+    const availability = await quoteRequestsAvailability({ signal })
+    const n = parseQuoteCode(data.code)
+    if (n === null || !availability.available) return null
+    const id = await findQuoteRequestIdByNumber(n)
+    return id ? { id, code: `AL-${n}` } : null
   })
 
 export const addQuoteRequestInternalNoteFn = createServerFn({ method: 'POST' })

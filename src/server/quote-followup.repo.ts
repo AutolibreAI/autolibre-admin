@@ -5,6 +5,7 @@ import { INTERNAL_PREDICATE } from './ops.repo'
 import { vehicleTextSource } from './quote-requests.repo'
 import { availablePieces } from './quote-resolution.repo'
 import { FOLLOWUP_SINCE, type FollowupOrder } from '~/lib/quote-followup'
+import { readDirectContacts } from './quote-direct-contact.repo'
 
 /**
  * Seguimiento de pedidos — lectura (el SQL del prototipo, con los guards del
@@ -114,9 +115,12 @@ export async function listFollowupOrders(): Promise<{ rows: Array<FollowupOrder>
       limit 2000`,
     [FOLLOWUP_SINCE],
   )
+  // Contacto directo (054): el seguimiento cuenta desde el día del contacto.
+  const direct = await readDirectContacts(rows.map((r) => r.id))
   return {
     sendsAvailable: sends,
     rows: rows.map((r) => ({
+      directContact: direct.get(r.id) ?? null,
       id: r.id,
       n: Number(r.n),
       fecha: r.fecha,

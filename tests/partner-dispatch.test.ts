@@ -222,3 +222,28 @@ test('cargar propuesta: los despachados primero', () => {
   assert.deepEqual(out.map((o) => o.id), ['Y', 'z', 'x'])
   assert.equal(out[2].dispatched, false)
 })
+
+// ── «Otros talleres» por distancia (2026-12-14) ─────────────────────────────
+
+test('resolvedDistanceKm: el km del backend manda; si no viene, Haversine con el taller', () => {
+  assert.equal(D.resolvedDistanceKm({ distanceKm: 2.5 }, { lat: 0, lng: 0 }, { lat: 1, lng: 1 }), 2.5)
+  const km = D.resolvedDistanceKm({}, { lat: -34.6037, lng: -58.3816 }, { lat: -34.6137, lng: -58.3816 })
+  assert.ok(typeof km === 'number' && Math.abs(km - 1.11) < 0.02)
+  assert.equal(D.resolvedDistanceKm({ distanceKm: null }, undefined, { lat: 0, lng: 0 }), null)
+  assert.equal(D.resolvedDistanceKm({}, null, { lat: 0, lng: 0 }), null)
+  assert.equal(D.resolvedDistanceKm({}, undefined, { lat: 0, lng: 0 }), undefined)
+})
+
+test('sortByDistance: más cerca primero, sin distancia al final y estable', () => {
+  const rows = [
+    { id: 'a', d: null },
+    { id: 'b', d: 7 },
+    { id: 'c', d: undefined },
+    { id: 'd', d: 1.2 },
+    { id: 'e', d: 7 },
+  ]
+  assert.deepEqual(
+    D.sortByDistance(rows, (r) => r.d).map((r) => r.id),
+    ['d', 'b', 'e', 'a', 'c'],
+  )
+})

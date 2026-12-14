@@ -37,3 +37,13 @@ export function toCsv(header: ReadonlyArray<string>, rows: ReadonlyArray<Readonl
   const lines = [header, ...rows].map((r) => r.map(csvCell).join(CSV_SEPARATOR))
   return `﻿${lines.join('\r\n')}\r\n`
 }
+
+/** Baja un CSV en el navegador (sólo desde un handler: usa `document`). */
+export function downloadCsvFile(filename: string, header: ReadonlyArray<string>, rows: ReadonlyArray<ReadonlyArray<CsvCell>>): void {
+  const url = URL.createObjectURL(new Blob([toCsv(header, rows)], { type: 'text/csv;charset=utf-8' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.click()
+  URL.revokeObjectURL(url)
+}

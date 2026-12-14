@@ -35,6 +35,8 @@ export function MultiSelect({
   placeholder = 'Elegir…',
   searchPlaceholder = 'Buscar…',
   className,
+  contentClassName,
+  wrapLabels = false,
 }: {
   /** Para el `aria-label` del trigger — no se muestra como texto visible. */
   label: string
@@ -44,6 +46,10 @@ export function MultiSelect({
   placeholder?: string
   searchPlaceholder?: string
   className?: string
+  /** Ancho del desplegable. Default `w-64`; los nombres largos (servicios) piden más. */
+  contentClassName?: string
+  /** Las opciones largas se leen enteras, en varias líneas, en vez de cortarse con «…». */
+  wrapLabels?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -93,7 +99,7 @@ export function MultiSelect({
           <ChevronDown className="size-3.5 shrink-0 opacity-60" aria-hidden />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-64 p-0" onOpenAutoFocus={(e) => e.preventDefault()}>
+      <PopoverContent className={cn('w-64 p-0', contentClassName)} onOpenAutoFocus={(e) => e.preventDefault()}>
         <div className="border-b border-border p-2">
           <Input
             autoFocus
@@ -112,10 +118,10 @@ export function MultiSelect({
               const checked = selectedSet.has(o.value)
               return (
                 <li key={o.value}>
-                  <label className="flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-secondary">
-                    <Checkbox checked={checked} onCheckedChange={() => toggle(o.value)} className="shrink-0" />
-                    <span className="min-w-0 flex-1 truncate">{o.label}</span>
-                    {checked ? <Check className="size-3.5 shrink-0 text-brand" aria-hidden /> : null}
+                  <label className="flex cursor-pointer items-start gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-secondary">
+                    <Checkbox checked={checked} onCheckedChange={() => toggle(o.value)} className="mt-0.5 shrink-0" />
+                    <span className={cn('min-w-0 flex-1', wrapLabels ? 'whitespace-normal break-words leading-snug' : 'truncate')}>{o.label}</span>
+                    {checked ? <Check className="mt-0.5 size-3.5 shrink-0 text-brand" aria-hidden /> : null}
                   </label>
                 </li>
               )

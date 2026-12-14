@@ -1702,3 +1702,25 @@ dijo» (cliente viejo, landing, pedido cargado a mano). Sólo lectura: lo escrib
   estaba en el formulario («Vigente hasta (opcional)»).
 - Tests: `tests/quote-templates.test.ts` (node --test, con un hook que resuelve `~/`).
 - `partner_outreach` (template de Meta) no se tocó.
+
+### Cambios del 2026-12-14 (`docs/resumen-14-12.md`)
+
+- **Cerrar como duplicado** volvió a la ficha (`QuoteDuplicateCloseCard`), APARTE de «Resultado y cierre»: no
+  declara resultado; AL del original opcional (validado, no el mismo pedido) que va a la nota del cierre. El
+  tablero ofrece lo mismo al soltar en Cerrado (`DuplicateCloseForm`). «Resultado y cierre» ya no ofrece
+  `duplicate` entre los motivos. El panel no sugiere duplicados en ningún lado.
+- **«Marcar contactado» salió de la ficha.** El estado `contacted` sigue: lo usan el tablero, «Sin contactar»
+  y las métricas. «Acciones» sólo aparece en `contacted` (Marcar respondido).
+- **Precio final** (053, `~/lib/quote-final-amount`): con «Fue», «¿Cuánto terminó pagando?» y «¿Qué le
+  terminaron haciendo?» en `ops.quote_request_final_amount` (nombres de la tarjeta del back: `final_amount`,
+  `work_done_text`). Monto 0 = «Fue · no gastó»: el SP escribe también el «¿gastó?» de la 051, que dejó de tener
+  control propio (`QuoteSpendField` se borró). La ficha muestra Presupuestado vs Pagó con la diferencia en %.
+  El tablero cierra con el mismo `QuoteResolvePanel` que la ficha. Pedido al back: `docs/pedido-backend-precio-final.md`.
+- **Contacto directo** (054, `~/lib/quote-direct-contact`): tipo en «Cargar pedido»; guarda talleres y fecha en
+  `ops.quote_request_direct_contact(_partner)`, y en la misma transacción marca el pedido contactado y
+  respondido (cantidad = talleres). Sin `partner_outreach`. Seguimiento y Plan del día lo toman a los 3, 7 y 14
+  días del contacto; al cerrar «Fue» se elige el taller y se atribuye para Liquidaciones (`partner_fee_attribution`).
+  Que le aparezca al usuario en la app es del back (tarjeta «App: que un pedido vinculado desde el admin le aparezca»).
+- **Despacho › «Otros talleres»** ordenados por distancia (km del backend; si no, Haversine contra
+  `quoteMapLocation`), con «Cubre el rubro / en parte / no cubre». El rubro que cuenta es el del backend, que ya
+  usa los servicios corregidos a mano (0155) si los hay.

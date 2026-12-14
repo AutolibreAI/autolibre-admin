@@ -180,6 +180,17 @@ export interface SfmLead {
   state: SfmState
   stateBy: string | null
   stateAt: string | null
+  /**
+   * Se encoló por un lote (055) y no le llegó: la fila terminó rechazada o la
+   * notificación salió sin token / fallida. Se muestra como «Sin token» aunque
+   * el estado guardado diga «Notificado».
+   */
+  deliveryIssue?: boolean
+}
+
+/** El estado que se ve: «Notificado» que no le llegó se lee «Sin token». */
+export function effectiveSfmState(l: Pick<SfmLead, 'state' | 'deliveryIssue'>): SfmState {
+  return l.state === 'notified' && l.deliveryIssue ? 'no_token' : l.state
 }
 
 export const setSfmStateSchema = z.object({

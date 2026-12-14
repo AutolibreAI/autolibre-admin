@@ -648,6 +648,27 @@ backend; `public.notifications`, también.
 - `now()` es inyectable: `ops._enqueue_due_notifications_at(p_now)`. Suite en la
   réplica: `node tmp/run-034.mjs` con `PGLITE_DIR`.
 
+## Push en lote (055) y tope semanal + tokens muertos (056) — desde el 2026-12-14
+
+- **Lote personalizado sin back** (`~/lib/notification-batch`, `notificaciones.csv.tsx`, Sin Fotomultas):
+  `ops.enqueue_notification_batch` inserta UNA fila por persona, con su título y cuerpo, en
+  `public.notification_dispatch_requests` con un `batch_id` propio (`ops.notification_batch`). Relevado contra
+  el backend: `batch_id` no tiene FK y el cron `admin-dispatch` procesa CUALQUIER fila `pending` (crea la
+  notificación con `source_type = 'broadcast'`, `source_id = batch_id`). Idempotente por `(batch_id, user_id)`;
+  sin token no se encola (`outcome = 'no_token'`). Objetivo por `ops.set_notification_target('envio', …)` (040).
+- **Tope semanal global** (`ops.notification_settings.weekly_cap`, default 3, configurable en Calendario): el
+  motor (056 reemplaza `_enqueue_due_notifications_at`, misma firma) no le encola a quien ya tiene ≥ tope en los
+  7 días anteriores al tick (`ops.weekly_notification_count`: `notifications` de cualquier origen + cola
+  `pending` de esos 7 días). Los salteados quedan en `ops.notification_cap_skip` y la corrida en
+  `capped_count`; si son todos, `skip_reason = 'weekly_cap'`. Los recordatorios de vencimiento del backend
+  cuentan pero no se frenan. La suite de la 034 sube el tope a 21 si la 056 está (prueba el motor, no el tope).
+- **Dispositivo vivo**: «Requiere dispositivo» pasa a `ops.user_has_live_device` = tiene token y su último
+  intento no falló por «not registered» después del último `updated_at` de sus tokens.
+  `listDeadTokenUsers` (`notification-cap.repo.ts`) es la MISMA regla en TS para poder bajar la lista sin la
+  056: se tocan juntas. El campo de audiencia «Dispositivos registrados» (033) sigue contando tokens: no se tocó.
+- Calendario suma «Lo que salió de verdad» (30 días, `buildSentHistory`, semanas lunes a domingo) y los
+  salteados por el tope. La proyección NO aplica el tope.
+
 ## Cómo verificar un cambio acá
 
 `pnpm typecheck` + `pnpm build` (en esta máquina: `& ".\node_modules\.bin\vite.CMD" build`

@@ -40,7 +40,7 @@ export const getDailyPlanFn = createServerFn({ method: 'GET' })
       listDailyPlanStates(planDay),
       dailyPlanTasksAvailable(),
     ])
-    return { plan: buildDailyPlan(facts.orders, dups), states, planDay, tasksAvailable, pieces: facts.pieces }
+    return { plan: buildDailyPlan(facts.orders, dups, planDay), states, planDay, tasksAvailable, pieces: facts.pieces }
   })
 
 export const setDailyPlanTaskFn = createServerFn({ method: 'POST' })

@@ -1,7 +1,10 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link, createFileRoute, useRouter } from '@tanstack/react-router'
-import { Copy, Send } from 'lucide-react'
+import { Copy, Download, Send } from 'lucide-react'
 import { getSinfotomultasSegmentFn, setSinfotomultasLeadFn } from '~/fn/sinfotomultas'
+import { sendSinfotomultasFn } from '~/fn/notification-batch'
+import { brevoRows, readableBatchError, type EnqueueBatchResult } from '~/lib/notification-batch'
+import { downloadCsvFile } from '~/lib/csv'
 import { PageHeader, SsrTag } from '~/components/PageHeader'
 import { Button } from '~/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '~/components/ui/table'
@@ -12,6 +15,7 @@ import {
   SFM_STATES,
   SFM_STATE_LABELS,
   SFM_TITLE_MAX,
+  effectiveSfmState,
   type SfmLead,
   type SfmState,
 } from '~/lib/sinfotomultas'
@@ -23,8 +27,11 @@ import { cn } from '~/lib/utils'
  * del panel de socio (variable del servidor), cruzado por patente. Estados en
  * `ops.sinfotomultas_lead` (052). Objetivo: «Tocar Reclamar multas».
  *
- * Todavía NO manda nada desde acá: las notificaciones se mandan una por una
- * desde «Nueva notificación». El botón queda deshabilitado en su lugar.
+ * Desde el 2026-12-14 MANDA desde acá (migración 055): «Enviar a los
+ * pendientes» o «Enviar» por fila encolan un push personalizado por persona en
+ * `notification_dispatch_requests` (lo entrega el cron del backend, cada 15
+ * min). Cada patente pasa sola a «Notificado», o a «Sin token» si no tiene
+ * dispositivo o si su fila termina rechazada / sin token. → `~/lib/notification-batch`
  *
  * `ssr: 'data-only'`: detrás de auth, y el loader baja el CSV del socio.
  */
@@ -46,8 +53,10 @@ const STATE_CLASSES: Record<SfmState, string> = {
 function SfmPage() {
   const data = Route.useLoaderData()
   const [filter, setFilter] = useState<SfmState | 'all'>('pending')
-  const leads = data.leads.filter((l) => filter === 'all' || l.state === filter)
-  const count = (s: SfmState) => data.leads.filter((l) => l.state === s).length
+  const leads = data.leads.filter((l) => filter === 'all' || effectiveSfmState(l) === filter)
+  const count = (s: SfmState) => data.leads.filter((l) => effectiveSfmState(l) === s).length
+  const pendingPeople = new Set(data.leads.filter((l) => l.state === 'pending').map((l) => l.userId)).size
+  const noTokenLeads = data.leads.filter((l) => effectiveSfmState(l) === 'no_token')
 
   return (
     <>
@@ -74,6 +83,26 @@ function SfmPage() {
           pueden guardar en esta base.
         </p>
       ) : null}
+
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <SendAllButton pendingPeople={pendingPeople} disabled={!data.statesAvailable} />
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="gap-1.5"
+          disabled={noTokenLeads.length === 0}
+          onClick={() => {
+            const { header, rows } = brevoRows(
+              noTokenLeads.map((l) => ({ name: null, email: l.email, title: l.title, body: l.body, ref: l.plate })),
+            )
+            downloadCsvFile(`sinfotomultas-sin-token-${new Date().toISOString().slice(0, 10)}.csv`, header, rows)
+          }}
+        >
+          <Download className="size-3.5" aria-hidden />
+          Sin token: CSV para Brevo ({formatInt(noTokenLeads.length)})
+        </Button>
+      </div>
 
       <div className="mb-4 flex flex-wrap gap-1.5">
         {(['all', ...SFM_STATES] as const).map((s) => (
@@ -192,11 +221,7 @@ function LeadRow({ lead: l, canSave }: { lead: SfmLead; canSave: boolean }) {
           >
             <Copy aria-hidden /> {copied ? 'Copiado' : 'Copiar'}
           </Button>
-          <span title="Todavía no se manda desde acá: usá «Nueva notificación» en Historial.">
-            <Button type="button" size="xs" variant="outline" className="gap-1" disabled>
-              <Send aria-hidden /> Enviar
-            </Button>
-          </span>
+          <RowSendButton lead={l} disabled={!canSave} />
         </div>
       </TableCell>
       <TableCell>
@@ -218,8 +243,110 @@ function LeadRow({ lead: l, canSave }: { lead: SfmLead; canSave: boolean }) {
             {l.stateBy ?? 'alguien'}, {formatDateTimeBuenosAires(l.stateAt)}
           </div>
         ) : null}
+        {l.deliveryIssue && l.state === 'notified' ? (
+          <div className="mt-0.5 text-[11px] text-status-yellow">No le llegó: se lee «Sin token».</div>
+        ) : null}
         {error ? <p className="text-xs text-destructive">{error}</p> : null}
       </TableCell>
     </TableRow>
+  )
+}
+
+/** Mismo ciclo que `broadcastId`: el id del lote se genera al abrir y se conserva ante un error. */
+function useBatchSend() {
+  const router = useRouter()
+  const [batchId, setBatchId] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [done, setDone] = useState<EnqueueBatchResult | null>(null)
+  const inFlight = useRef(false)
+
+  async function send(userIds: Array<string> | null) {
+    if (inFlight.current) return
+    inFlight.current = true
+    const id = batchId ?? crypto.randomUUID()
+    setBatchId(id)
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await sendSinfotomultasFn({ data: { batchId: id, userIds } })
+      setDone(result)
+      setBatchId(null)
+      await router.invalidate()
+    } catch (cause) {
+      setError(readableBatchError(cause))
+    } finally {
+      inFlight.current = false
+      setBusy(false)
+    }
+  }
+  return { send, busy, error, done }
+}
+
+function SendAllButton({ pendingPeople, disabled }: { pendingPeople: number; disabled: boolean }) {
+  const [confirming, setConfirming] = useState(false)
+  const { send, busy, error, done } = useBatchSend()
+  return (
+    <div className="max-w-xl space-y-1.5">
+      {confirming ? (
+        <div className="rounded-md border border-status-yellow/30 bg-status-yellow-bg p-3 text-xs text-status-yellow">
+          Se encola un push personalizado a {formatInt(pendingPeople)} {pendingPeople === 1 ? 'persona' : 'personas'} (una por
+          persona, aunque tenga varias patentes; el texto del mayor ahorro). Sale en el próximo tick del backend (hasta 15
+          minutos). Quien no tiene dispositivo pasa a «Sin token». No se puede deshacer.
+          <div className="mt-2 flex gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy}
+              onClick={() => void send(null).then(() => setConfirming(false))}
+            >
+              {busy ? 'Encolando…' : 'Sí, mandar'}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(false)}>
+              Volver
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button
+          type="button"
+          size="sm"
+          className="gap-1.5"
+          disabled={disabled || pendingPeople === 0}
+          onClick={() => setConfirming(true)}
+        >
+          <Send className="size-3.5" aria-hidden />
+          Enviar a los pendientes ({formatInt(pendingPeople)})
+        </Button>
+      )}
+      {done ? (
+        <p role="status" className="text-xs text-status-green">
+          {done.created ? 'Encolado' : 'Ese envío ya estaba encolado'}: {formatInt(done.queued)} con dispositivo ·{' '}
+          {formatInt(done.noToken)} sin token. Se ve en Notificaciones › Envíos.
+        </p>
+      ) : null}
+      {error ? <p role="alert" className="text-xs text-destructive">{error}</p> : null}
+    </div>
+  )
+}
+
+function RowSendButton({ lead: l, disabled }: { lead: SfmLead; disabled: boolean }) {
+  const { send, busy, error, done } = useBatchSend()
+  const sendable = l.state === 'pending' || l.state === 'no_token'
+  return (
+    <span className="inline-flex flex-col">
+      <Button
+        type="button"
+        size="xs"
+        variant="outline"
+        className="gap-1"
+        disabled={disabled || busy || !sendable || done !== null}
+        title={sendable ? 'Encola un push con este texto a esta persona' : 'Sólo «Pendiente» o «Sin token»'}
+        onClick={() => void send([l.userId])}
+      >
+        <Send aria-hidden /> {busy ? 'Enviando…' : done ? (done.queued > 0 ? 'Encolado' : 'Sin token') : 'Enviar'}
+      </Button>
+      {error ? <span className="text-[11px] text-destructive">{error}</span> : null}
+    </span>
   )
 }
