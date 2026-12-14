@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { getWhatsAppThreadFn, markWhatsAppReadFn, sendWhatsAppMessageFn, whatsappMessageChangesFn } from '~/fn/whatsapp-inbox'
 import { cn } from '~/lib/utils'
 import {
+  ATTACHMENT_FALLBACK_LABEL,
   classifySendError,
   compareMessages,
   conversationTitle,
@@ -20,6 +21,7 @@ import {
   type WhatsAppMessage,
 } from '~/lib/whatsapp-inbox'
 import { useInbox, useServerClock } from '~/components/WhatsAppInbox'
+import { WhatsAppAttachment } from '~/components/WhatsAppAttachment'
 import { Button } from '~/components/ui/button'
 import { Textarea } from '~/components/ui/textarea'
 
@@ -381,10 +383,33 @@ function authorLabel(m: WhatsAppMessage): string {
   return m.sentBy.name ?? 'Admin (usuario borrado)'
 }
 
+/** Los adjuntos van debajo del cuerpo, sea cual sea el kind (texto + foto, `media`, uno nuevo). */
+function MessageContent({ m }: { m: WhatsAppMessage }) {
+  return (
+    <>
+      <MessageBody m={m} />
+      {m.attachments.length > 0 ? (
+        <div className={cn(m.kind !== 'media' && 'mt-1.5')}>
+          {m.attachments.map((a) => (
+            <WhatsAppAttachment key={a.id} attachment={a} />
+          ))}
+        </div>
+      ) : null}
+    </>
+  )
+}
+
 function MessageBody({ m }: { m: WhatsAppMessage }) {
   switch (m.kind) {
     case 'text':
       return <p className="whitespace-pre-wrap break-words">{m.text}</p>
+    case 'media':
+      // Sólo adjuntos: los dibuja `MessageContent`. Sin ninguno (no debería pasar) queda la etiqueta.
+      return m.attachments.length > 0 ? null : (
+        <p className="flex items-center gap-1.5 italic text-muted-foreground">
+          <Paperclip className="size-3.5" aria-hidden /> {ATTACHMENT_FALLBACK_LABEL}
+        </p>
+      )
     case 'template': {
       const vars = Object.entries(m.template?.variables ?? {})
       return (
@@ -464,7 +489,7 @@ function MessageBubble({ message: m }: { message: WhatsAppMessage }) {
         )}
       >
         {out ? <div className="mb-0.5 text-[11px] font-medium text-muted-foreground">{authorLabel(m)}</div> : null}
-        <MessageBody m={m} />
+        <MessageContent m={m} />
         <div className="mt-1 flex items-center justify-end gap-1 text-[11px] text-muted-foreground tabular-nums">
           {timeFmt.format(new Date(m.createdAt))}
           {out ? <StatusIcon status={m.status} /> : null}

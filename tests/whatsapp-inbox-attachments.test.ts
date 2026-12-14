@@ -149,3 +149,30 @@ test('error de la firma legible, sin filtrar el mensaje crudo de infraestructura
   assert.match(W.readableAttachmentUrlError('BACKEND_UNREACHABLE:http://x'), /backend/)
   assert.equal(W.readableAttachmentUrlError('BACKEND_ERROR:500:boom'), 'No se pudo abrir el adjunto.')
 })
+
+// ── A3: cómo se dibuja cada adjunto ──────────────────────────────────────────
+
+test('modo de render: sin guardar o sin fileId muestra el estado', () => {
+  assert.equal(W.attachmentRenderMode({ kind: 'image', status: 'pending', fileId: null }), 'status')
+  assert.equal(W.attachmentRenderMode({ kind: 'image', status: 'failed', fileId: null }), 'status')
+  assert.equal(W.attachmentRenderMode({ kind: 'image', status: 'too_large', fileId: null }), 'status')
+  assert.equal(W.attachmentRenderMode({ kind: 'image', status: 'stored', fileId: null }), 'status')
+  assert.equal(W.attachmentRenderMode({ kind: 'image', status: 'raro', fileId: 'f' }), 'status')
+})
+
+test('modo de render por kind con el archivo guardado', () => {
+  const stored = (kind: string) => W.attachmentRenderMode({ kind, status: 'stored', fileId: 'f' })
+  assert.equal(stored('image'), 'image')
+  assert.equal(stored('sticker'), 'sticker')
+  assert.equal(stored('audio'), 'audio')
+  assert.equal(stored('video'), 'video')
+  assert.equal(stored('document'), 'document')
+  assert.equal(stored('location'), 'file')
+})
+
+test('tamaño legible', () => {
+  assert.equal(W.formatAttachmentSize(null), null)
+  assert.equal(W.formatAttachmentSize(900), '900 B')
+  assert.equal(W.formatAttachmentSize(20_000), '20 KB')
+  assert.equal(W.formatAttachmentSize(1_200_000), '1,2 MB')
+})

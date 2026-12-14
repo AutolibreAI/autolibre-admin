@@ -392,6 +392,36 @@ export function attachmentsSummary(attachments: ReadonlyArray<Pick<WhatsAppAttac
   return `${attachments.length} adjuntos`
 }
 
+export type AttachmentRenderMode = 'status' | 'image' | 'sticker' | 'audio' | 'video' | 'document' | 'file'
+
+/**
+ * Qué dibuja el hilo para un adjunto. Sin `stored` + `fileId` no hay archivo
+ * que mostrar: va el estado (descargando, falló, demasiado grande, o el status
+ * crudo si es uno nuevo). Un kind guardado que el panel no conoce se ofrece
+ * como archivo para abrir.
+ */
+export function attachmentRenderMode(a: Pick<WhatsAppAttachment, 'kind' | 'status' | 'fileId'>): AttachmentRenderMode {
+  if (a.status !== 'stored' || !a.fileId) return 'status'
+  switch (a.kind) {
+    case 'image':
+    case 'sticker':
+    case 'audio':
+    case 'video':
+    case 'document':
+      return a.kind
+    default:
+      return 'file'
+  }
+}
+
+/** `1,2 MB`, `20 KB`, `900 B`; `null` si el backend no lo sabe. */
+export function formatAttachmentSize(bytes: number | null): string | null {
+  if (bytes === null) return null
+  if (bytes < 1_000) return `${bytes} B`
+  if (bytes < 1_000_000) return `${Math.round(bytes / 1_000)} KB`
+  return `${(bytes / 1_000_000).toLocaleString('es-AR', { maximumFractionDigits: 1 })} MB`
+}
+
 // ── URL firmada de un adjunto (AUT-170, contrato §3) ────────────────────────
 
 /**
