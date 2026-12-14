@@ -28,12 +28,51 @@ export const WHATSAPP_INBOX_BAD_RESPONSE = 'WHATSAPP_INBOX_BAD_RESPONSE'
 const partnerRefSchema = z.object({ id: z.string(), name: z.string() })
 const sentBySchema = z.object({ userId: z.string(), name: z.string().nullable() })
 
+/**
+ * Un pedido al que está vinculada una foto (AUT-170). `closed` marca los
+ * pedidos cerrados, que igual se pueden asignar.
+ */
+const attachmentAssignmentSchema = z.object({
+  quoteRequestId: z.string(),
+  publicCode: z.string(),
+  closed: z.boolean().optional().default(false),
+})
+export type WhatsAppAttachmentAssignment = z.infer<typeof attachmentAssignmentSchema>
+
+/**
+ * Un adjunto entrante (AUT-170, contrato `sdd/aut-170-whatsapp-attachments/contract` §1).
+ *
+ * TOLERANTE a propósito: `kind` y `status` son `string` (un valor nuevo se
+ * muestra crudo), y todo lo que no es el id tiene default — así un backend que
+ * todavía no manda un campo no rompe el hilo entero. `assignable` en `false`
+ * por default es lo que garantiza que contra un backend viejo nunca se
+ * ofrezca asignar (y nunca se llame a los endpoints nuevos).
+ */
+export const whatsappAttachmentSchema = z.object({
+  id: z.string(),
+  /** `image` | `sticker` | `audio` | `video` | `document`. */
+  kind: z.string(),
+  mimeType: z.string().nullable().optional().default(null),
+  sizeBytes: z.number().nullable().optional().default(null),
+  /** `pending` | `stored` | `failed` | `too_large`. */
+  status: z.string(),
+  /** Sólo con `status: 'stored'`. Se ve por `GET /admin/files/:fileId/url`. */
+  fileId: z.string().nullable().optional().default(null),
+  /** Línea `customers` ∧ stored ∧ image ∧ jpeg/png/webp — lo decide el backend. */
+  assignable: z.boolean().optional().default(false),
+  assignments: z.array(attachmentAssignmentSchema).optional().default([]),
+})
+export type WhatsAppAttachment = z.infer<typeof whatsappAttachmentSchema>
+
 export const whatsappMessageSchema = z.object({
   id: z.string(),
   conversationId: z.string(),
   clientMessageId: z.string().nullable(),
   direction: z.enum(['inbound', 'outbound']),
-  /** `text` | `template` | `button_reply` | `unsupported_media` | `unavailable` (cuerpo purgado). */
+  /**
+   * `text` | `template` | `button_reply` | `media` (sólo adjuntos, sin texto) |
+   * `unsupported_media` (histórico, antes de los adjuntos) | `unavailable` (cuerpo purgado).
+   */
   kind: z.string(),
   text: z.string().nullable(),
   /** Una referencia desconocida llega como `name: 'unregistered'`. */
@@ -53,6 +92,15 @@ export const whatsappMessageSchema = z.object({
   sentBy: sentBySchema.nullable(),
   createdAt: z.string(),
   statusUpdatedAt: z.string().nullable(),
+  /**
+   * AUT-170. `[]` en salientes, en mensajes sin adjuntos y en históricos. Un
+   * backend anterior no lo manda: ausente o `null` = `[]`. Un `text` puede
+   * traer adjuntos (texto + foto).
+   */
+  attachments: z
+    .array(whatsappAttachmentSchema)
+    .nullish()
+    .transform((v) => v ?? []),
 })
 export type WhatsAppMessage = z.infer<typeof whatsappMessageSchema>
 
@@ -79,7 +127,10 @@ export const whatsappConversationSchema = z.object({
       id: z.string(),
       direction: z.enum(['inbound', 'outbound']),
       createdAt: z.string(),
-      /** ~80 caracteres, espacios colapsados. Template → su etiqueta; botón → su título. */
+      /**
+       * ~80 caracteres, espacios colapsados. Template → su etiqueta; botón → su
+       * título; `media` → «Foto», «Audio», «3 adjuntos»… (lo arma el backend).
+       */
       preview: z.object({ kind: z.string(), text: z.string().nullable(), truncated: z.boolean() }),
     })
     .nullable(),
@@ -288,6 +339,8 @@ export function lastMessagePreview(last: WhatsAppConversation['lastMessage']): s
   switch (kind) {
     case 'template':
       return t ? `Plantilla: ${t}` : 'Plantilla enviada'
+    case 'media':
+      return t ?? ATTACHMENT_FALLBACK_LABEL
     case 'unsupported_media':
       return 'Adjunto no soportado'
     case 'unavailable':
@@ -297,6 +350,46 @@ export function lastMessagePreview(last: WhatsAppConversation['lastMessage']): s
     default:
       return t ?? ''
   }
+}
+
+// ── Adjuntos (AUT-170) ──────────────────────────────────────────────────────
+//
+// ⚠ Copy PROVISIONAL: todo el texto de los adjuntos vive acá y en ningún otro
+// lado, para cambiarlo de una vez cuando producto lo cierre.
+
+export const ATTACHMENT_FALLBACK_LABEL = 'Adjunto'
+
+export const ATTACHMENT_KIND_LABELS: Record<string, string> = {
+  image: 'Foto',
+  sticker: 'Sticker',
+  audio: 'Audio',
+  video: 'Video',
+  document: 'Documento',
+}
+
+/** `null` = no hace falta decir nada (ya se ve el adjunto). */
+export const ATTACHMENT_STATUS_LABELS: Record<string, string | null> = {
+  stored: null,
+  pending: 'Descargando…',
+  failed: 'No se pudo descargar',
+  too_large: 'Demasiado grande (más de 16 MB)',
+}
+
+/** Un kind que el panel no conoce se muestra crudo. */
+export function attachmentKindLabel(kind: string): string {
+  return ATTACHMENT_KIND_LABELS[kind] ?? kind
+}
+
+/** Un status que el panel no conoce se muestra crudo. */
+export function attachmentStatusLabel(status: string): string | null {
+  return status in ATTACHMENT_STATUS_LABELS ? ATTACHMENT_STATUS_LABELS[status]! : status
+}
+
+/** «Foto» con uno, «3 adjuntos» con varios, «Adjunto» sin ninguno (histórico). */
+export function attachmentsSummary(attachments: ReadonlyArray<Pick<WhatsAppAttachment, 'kind'>>): string {
+  if (attachments.length === 0) return ATTACHMENT_FALLBACK_LABEL
+  if (attachments.length === 1) return attachmentKindLabel(attachments[0]!.kind)
+  return `${attachments.length} adjuntos`
 }
 
 export const MESSAGE_STATUS_LABELS: Record<string, string> = {

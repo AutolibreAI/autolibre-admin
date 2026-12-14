@@ -19,8 +19,12 @@
  *   - `/fail`    → 201 con outcome `failed`
  *   - `/unknown` → 201 con outcome `unknown`
  * Y cada ~60 s entra un mensaje nuevo en la primera conversación.
+ *
+ * Adjuntos (AUT-170): la conversación «Cliente de ejemplo con fotos» trae uno
+ * de cada kind y de cada status. Los `fileId` son UUIDs inventados.
  */
 import {
+  attachmentsSummary,
   whatsappInboxErrorMessage,
   type ConversationChanges,
   type ConversationPage,
@@ -29,6 +33,7 @@ import {
   type ReadResult,
   type SendResult,
   type ThreadPage,
+  type WhatsAppAttachment,
   type WhatsAppConversation,
   type WhatsAppMessage,
 } from '~/lib/whatsapp-inbox'
@@ -101,6 +106,7 @@ function seed(): Store {
       sentBy: null,
       createdAt: iso(now - agoMs),
       statusUpdatedAt: m.direction === 'outbound' ? iso(now - agoMs + MIN) : null,
+      attachments: [],
       ...m,
       version: bump(),
     }
@@ -208,6 +214,41 @@ function seed(): Store {
     }),
   )
 
+  // 6 · Cliente (línea Usuarios) con fotos y otros adjuntos — AUT-170.
+  const f = conv({ phone: '+5491100000006', partners: [], optedOutAt: null })
+  const att = (a: Partial<WhatsAppAttachment> & Pick<WhatsAppAttachment, 'kind' | 'status'>): WhatsAppAttachment => {
+    const stored = a.status === 'stored'
+    const image = a.kind === 'image' && ['image/jpeg', 'image/png', 'image/webp'].includes(a.mimeType ?? 'image/jpeg')
+    return {
+      id: crypto.randomUUID(),
+      mimeType: null,
+      sizeBytes: null,
+      fileId: stored ? crypto.randomUUID() : null,
+      assignable: stored && image,
+      assignments: [],
+      ...a,
+    }
+  }
+  msg(f, 50 * MIN, { direction: 'inbound', kind: 'text', text: 'Hola, me chocaron el paragolpes trasero. ¿Me pasan presupuesto?' })
+  msg(f, 48 * MIN, {
+    direction: 'inbound',
+    kind: 'media',
+    attachments: [att({ kind: 'image', status: 'stored', mimeType: 'image/jpeg', sizeBytes: 840_000 })],
+  })
+  msg(f, 47 * MIN, {
+    direction: 'inbound',
+    kind: 'text',
+    text: 'Te mando dos más de cerca',
+    attachments: [
+      att({ kind: 'image', status: 'stored', mimeType: 'image/png', sizeBytes: 1_200_000 }),
+      att({ kind: 'image', status: 'pending', mimeType: 'image/jpeg' }),
+    ],
+  })
+  msg(f, 46 * MIN, { direction: 'inbound', kind: 'media', attachments: [att({ kind: 'sticker', status: 'stored', mimeType: 'image/webp', sizeBytes: 20_000 })] })
+  msg(f, 45 * MIN, { direction: 'inbound', kind: 'media', attachments: [att({ kind: 'audio', status: 'failed', mimeType: 'audio/ogg' })] })
+  msg(f, 44 * MIN, { direction: 'inbound', kind: 'media', attachments: [att({ kind: 'document', status: 'too_large', mimeType: 'application/pdf' })] })
+  msg(f, 43 * MIN, { direction: 'inbound', kind: 'media', attachments: [att({ kind: 'video', status: 'stored', mimeType: 'video/mp4', sizeBytes: 3_400_000 })] })
+
   return store
 }
 
@@ -232,6 +273,7 @@ function strip(m: MsgRecord): WhatsAppMessage {
 }
 
 function previewOf(m: MsgRecord): { kind: string; text: string | null; truncated: boolean } {
+  if (m.kind === 'media') return { kind: 'media', text: attachmentsSummary(m.attachments), truncated: false }
   const raw = m.kind === 'template' ? (m.template?.label ?? null) : m.kind === 'button_reply' ? m.buttonTitle : m.text
   if (!raw || m.kind === 'unsupported_media' || m.kind === 'unavailable') return { kind: m.kind, text: null, truncated: false }
   const collapsed = raw.replace(/\s+/g, ' ').trim()
@@ -313,6 +355,7 @@ function tick(s: Store) {
         sentBy: null,
         createdAt: iso(now),
         statusUpdatedAt: null,
+        attachments: [],
         version: ++s.version,
       }
       s.messages.set(r.id, r)
@@ -516,6 +559,7 @@ export async function mockSendMessage(
     sentBy: { userId: actor.id, name: actor.name },
     createdAt: iso(now),
     statusUpdatedAt: iso(now),
+    attachments: [],
     version: ++s.version,
   }
   s.messages.set(r.id, r)
