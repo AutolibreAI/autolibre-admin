@@ -240,6 +240,49 @@ export const markReadInputSchema = z.object({
   readUpToMessageId: z.uuid(),
 })
 
+// ── Asignar un adjunto a un pedido (AUT-170, contrato §4–§6) ────────────────
+
+/** El tope de fotos del problema por pedido; el 422 lo repite en `limit`. */
+export const PROBLEM_PHOTOS_LIMIT = 6
+
+/** §4 · Un pedido del mismo teléfono que la conversación, de cualquier canal, cerrados incluidos. */
+export const quoteRequestCandidateSchema = z.object({
+  id: z.string(),
+  publicCode: z.string(),
+  /** Crudo: el panel no lo traduce acá, sólo lo muestra. */
+  status: z.string(),
+  closed: z.boolean(),
+  serviceName: z.string().nullable(),
+  vehicleDescription: z.string().nullable(),
+  plate: z.string().nullable(),
+  /** 0..6 */
+  problemPhotoCount: z.number().int(),
+  createdAt: z.string(),
+})
+export type QuoteRequestCandidate = z.infer<typeof quoteRequestCandidateSchema>
+
+/** §4 · `GET /conversations/:id/quote-requests` — `createdAt` desc, máximo 50. */
+export const quoteRequestCandidatesSchema = z.object({
+  items: z.array(quoteRequestCandidateSchema),
+  serverNow: z.string(),
+})
+export type QuoteRequestCandidates = z.infer<typeof quoteRequestCandidatesSchema>
+
+/** §5 y §6 · 200 en los dos (idempotentes): el adjunto ya actualizado. */
+export const attachmentAssignmentResultSchema = z.object({
+  attachment: whatsappAttachmentSchema,
+  serverNow: z.string(),
+})
+export type AttachmentAssignmentResult = z.infer<typeof attachmentAssignmentResultSchema>
+
+export const conversationQuoteRequestsInputSchema = z.object({ conversationId: z.uuid() })
+export const assignAttachmentInputSchema = z.object({
+  conversationId: z.uuid(),
+  attachmentId: z.uuid(),
+  quoteRequestId: z.uuid(),
+})
+export const unassignAttachmentInputSchema = assignAttachmentInputSchema
+
 // ── Errores ─────────────────────────────────────────────────────────────────
 
 export interface WhatsAppInboxErrorDetail {
@@ -249,9 +292,17 @@ export interface WhatsAppInboxErrorDetail {
   /** Los campos del 422: el estado actualizado, para trabar el composer sin esperar al sondeo. */
   sessionWindowExpiresAt: string | null
   replyState: string | null
+  /** 422 `ATTACHMENT_NOT_ASSIGNABLE`: `not_stored` | `not_an_image` (AUT-170). */
+  reason: string | null
+  /** 422 `PROBLEM_PHOTOS_LIMIT_REACHED`: el tope (6). */
+  limit: number | null
 }
 
-export function whatsappInboxErrorMessage(detail: WhatsAppInboxErrorDetail): string {
+/** `reason` y `limit` son opcionales al ARMAR la sentinela: sólo los trae la asignación. */
+export type WhatsAppInboxErrorInput = Omit<WhatsAppInboxErrorDetail, 'reason' | 'limit'> &
+  Partial<Pick<WhatsAppInboxErrorDetail, 'reason' | 'limit'>>
+
+export function whatsappInboxErrorMessage(detail: WhatsAppInboxErrorInput): string {
   return `${WHATSAPP_INBOX_ERROR}:${JSON.stringify(detail)}`
 }
 
@@ -265,6 +316,8 @@ export function parseWhatsAppInboxError(raw: string): WhatsAppInboxErrorDetail |
       message: typeof parsed.message === 'string' ? parsed.message : '',
       sessionWindowExpiresAt: typeof parsed.sessionWindowExpiresAt === 'string' ? parsed.sessionWindowExpiresAt : null,
       replyState: typeof parsed.replyState === 'string' ? parsed.replyState : null,
+      reason: typeof parsed.reason === 'string' ? parsed.reason : null,
+      limit: typeof parsed.limit === 'number' ? parsed.limit : null,
     }
   } catch {
     return null
@@ -316,6 +369,22 @@ export function readableWhatsAppInboxError(raw: string): string {
   if (detail.status === 429) return 'El backend está limitando pedidos; la bandeja se actualiza más despacio.'
   if (detail.code === 'INVALID_CURSOR') return 'La lista quedó desactualizada; se recarga sola.'
   return detail.message || `Error ${detail.status}`
+}
+
+/** Los errores de §4–§6 (candidatos, asignar, desasignar). */
+export function readableAssignmentError(raw: string): string {
+  const detail = parseWhatsAppInboxError(raw)
+  if (detail?.code === 'PROBLEM_PHOTOS_LIMIT_REACHED') {
+    return `El pedido ya tiene ${detail.limit ?? PROBLEM_PHOTOS_LIMIT} fotos, el máximo.`
+  }
+  if (detail?.code === 'ATTACHMENT_NOT_ASSIGNABLE') {
+    if (detail.reason === 'not_stored') return 'El adjunto todavía no terminó de descargarse.'
+    if (detail.reason === 'not_an_image') return 'Solo se pueden asignar fotos (JPG, PNG o WebP).'
+    return 'Este adjunto no se puede asignar.'
+  }
+  if (detail?.status === 404 && !detail.code) return 'El backend desplegado todavía no tiene la asignación de adjuntos.'
+  if (detail?.status === 404) return 'El pedido o el adjunto ya no corresponden a esta conversación.'
+  return readableWhatsAppInboxError(raw)
 }
 
 // ── Presentación ────────────────────────────────────────────────────────────

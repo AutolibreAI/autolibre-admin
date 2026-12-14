@@ -45,18 +45,22 @@ import {
 } from '~/lib/partner-dispatch'
 import {
   WHATSAPP_INBOX_BAD_RESPONSE,
+  attachmentAssignmentResultSchema,
   conversationChangesSchema,
   conversationPageSchema,
   messageChangesSchema,
   partnerConversationsSchema,
+  quoteRequestCandidatesSchema,
   readResultSchema,
   sendResultSchema,
   threadPageSchema,
   whatsappInboxErrorMessage,
+  type AttachmentAssignmentResult,
   type ConversationChanges,
   type ConversationPage,
   type MessageChanges,
   type PartnerConversations,
+  type QuoteRequestCandidates,
   type ReadResult,
   type SendResult,
   type ThreadPage,
@@ -192,6 +196,15 @@ interface BackendErrorBody {
   /** `details` de un 422 de la bandeja de WhatsApp: el estado actualizado de la conversación. */
   sessionWindowExpiresAt?: unknown
   replyState?: unknown
+  /**
+   * `details` de los 422 de la asignación de adjuntos (AUT-170): `reason` de
+   * `ATTACHMENT_NOT_ASSIGNABLE` y `limit` de `PROBLEM_PHOTOS_LIMIT_REACHED`.
+   * El filtro del backend los esparce top-level; el contrato los escribe como
+   * `details.reason`, así que se acepta también anidado.
+   */
+  reason?: unknown
+  limit?: unknown
+  details?: { reason?: unknown; limit?: unknown }
   /** `details` del `VALIDATION_ERROR` de la corrección de servicios: los que no están en el catálogo activo. */
   serviceSlugs?: unknown
 }
@@ -207,6 +220,9 @@ interface BackendErrorBody {
  * status: sin él, "algo falló" no distingue "el manual ya existe" de "el
  * backend está caído".
  */
+const firstString = (...xs: unknown[]) => (xs.find((x) => typeof x === 'string') as string | undefined) ?? null
+const firstNumber = (...xs: unknown[]) => (xs.find((x) => typeof x === 'number') as number | undefined) ?? null
+
 async function backendError(
   response: Response,
   what: string,
@@ -285,6 +301,8 @@ async function backendError(
         message: message ?? `${what} falló sin explicación`,
         sessionWindowExpiresAt: typeof body?.sessionWindowExpiresAt === 'string' ? body.sessionWindowExpiresAt : null,
         replyState: typeof body?.replyState === 'string' ? body.replyState : null,
+        reason: firstString(body?.reason, body?.details?.reason),
+        limit: firstNumber(body?.limit, body?.details?.limit),
       }),
     )
   }
@@ -1391,7 +1409,7 @@ export async function listQuoteRequestOutreach(
  */
 async function whatsappFetch(
   path: string,
-  init: { method: 'GET' | 'POST' | 'PUT'; body?: unknown; signal?: AbortSignal },
+  init: { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown; signal?: AbortSignal },
   what: string,
 ): Promise<{ status: number; body: unknown }> {
   const token = await bearerToken()
@@ -1522,6 +1540,49 @@ export async function markWhatsAppConversationRead(input: {
     'La marca de leído',
   )
   return parseOrThrow(readResultSchema, body)
+}
+
+// ── Adjuntos → pedidos (AUT-170, contrato §4–§6) ──
+
+/** §4 · Pedidos del mismo teléfono (últimos 10 dígitos), cerrados incluidos. 404 = conversación desconocida o línea partners. */
+export async function listWhatsAppConversationQuoteRequests(
+  input: { conversationId: string },
+  opts: { signal?: AbortSignal } = {},
+): Promise<QuoteRequestCandidates> {
+  const { body } = await whatsappFetch(
+    `/admin/whatsapp/conversations/${input.conversationId}/quote-requests`,
+    { method: 'GET', signal: opts.signal },
+    'Los pedidos de la conversación',
+  )
+  return parseOrThrow(quoteRequestCandidatesSchema, body)
+}
+
+/** §5 · Idempotente: 200 también si ya estaba vinculado. 422 con `reason` o `limit`. */
+export async function assignWhatsAppAttachment(input: {
+  conversationId: string
+  attachmentId: string
+  quoteRequestId: string
+}): Promise<AttachmentAssignmentResult> {
+  const { body } = await whatsappFetch(
+    `/admin/whatsapp/conversations/${input.conversationId}/attachments/${input.attachmentId}/assignments`,
+    { method: 'POST', body: { quoteRequestId: input.quoteRequestId } },
+    'La asignación del adjunto',
+  )
+  return parseOrThrow(attachmentAssignmentResultSchema, body)
+}
+
+/** §6 · Idempotente: no vinculado → el mismo 200. */
+export async function unassignWhatsAppAttachment(input: {
+  conversationId: string
+  attachmentId: string
+  quoteRequestId: string
+}): Promise<AttachmentAssignmentResult> {
+  const { body } = await whatsappFetch(
+    `/admin/whatsapp/conversations/${input.conversationId}/attachments/${input.attachmentId}/assignments/${input.quoteRequestId}`,
+    { method: 'DELETE' },
+    'La desasignación del adjunto',
+  )
+  return parseOrThrow(attachmentAssignmentResultSchema, body)
 }
 
 // ── Corregir la ubicación de un pedido (2026-11-09) ─────────────────────────

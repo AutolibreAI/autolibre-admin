@@ -25,12 +25,16 @@
  */
 import {
   attachmentsSummary,
+  PROBLEM_PHOTOS_LIMIT,
+  type AttachmentAssignmentResult,
   type AttachmentSignedUrl,
   whatsappInboxErrorMessage,
   type ConversationChanges,
   type ConversationPage,
   type MessageChanges,
   type PartnerConversations,
+  type QuoteRequestCandidate,
+  type QuoteRequestCandidates,
   type ReadResult,
   type SendResult,
   type ThreadPage,
@@ -58,11 +62,16 @@ interface ConvRecord {
 
 type MsgRecord = WhatsAppMessage & { version: number }
 
+/** Un pedido de ejemplo del mismo teléfono que una conversación (AUT-170). */
+type QuoteRecord = Omit<QuoteRequestCandidate, 'problemPhotoCount'> & { photoFileIds: Set<string> }
+
 interface Store {
   version: number
   conversations: Map<string, ConvRecord>
   messages: Map<string, MsgRecord>
   nextInboundAt: number
+  /** Por conversación. Sólo la del cliente con fotos tiene pedidos. */
+  quoteRequests: Map<string, Array<QuoteRecord>>
 }
 
 const DAY = 86_400_000
@@ -74,7 +83,13 @@ const iso = (ms: number) => new Date(ms).toISOString()
 
 function seed(): Store {
   const now = Date.now()
-  const store: Store = { version: 0, conversations: new Map(), messages: new Map(), nextInboundAt: now + 40_000 }
+  const store: Store = {
+    version: 0,
+    conversations: new Map(),
+    messages: new Map(),
+    nextInboundAt: now + 40_000,
+    quoteRequests: new Map(),
+  }
   const bump = () => ++store.version
 
   const conv = (c: Pick<ConvRecord, 'phone' | 'partners' | 'optedOutAt'>): ConvRecord => {
@@ -249,12 +264,50 @@ function seed(): Store {
   msg(f, 45 * MIN, { direction: 'inbound', kind: 'media', attachments: [att({ kind: 'audio', status: 'failed', mimeType: 'audio/ogg' })] })
   msg(f, 44 * MIN, { direction: 'inbound', kind: 'media', attachments: [att({ kind: 'document', status: 'too_large', mimeType: 'application/pdf' })] })
   msg(f, 43 * MIN, { direction: 'inbound', kind: 'media', attachments: [att({ kind: 'video', status: 'stored', mimeType: 'video/mp4', sizeBytes: 3_400_000 })] })
+  const quote = (q: Omit<QuoteRecord, 'id' | 'photoFileIds'> & { photos: number }): QuoteRecord => {
+    const { photos, ...rest } = q
+    return { id: crypto.randomUUID(), ...rest, photoFileIds: new Set(Array.from({ length: photos }, () => crypto.randomUUID())) }
+  }
+  store.quoteRequests.set(f.id, [
+    quote({
+      publicCode: 'AL-9003',
+      status: 'new',
+      closed: false,
+      serviceName: 'Chapa y pintura (ejemplo)',
+      vehicleDescription: 'Auto de ejemplo 2020',
+      plate: null,
+      createdAt: iso(now - 40 * MIN),
+      photos: 0,
+    }),
+    quote({
+      publicCode: 'AL-9002',
+      status: 'closed',
+      closed: true,
+      serviceName: 'Service (ejemplo)',
+      vehicleDescription: 'Auto de ejemplo 2020',
+      plate: 'AA000AA',
+      createdAt: iso(now - 20 * DAY),
+      photos: 1,
+    }),
+    quote({
+      publicCode: 'AL-9001',
+      status: 'contacted',
+      closed: false,
+      serviceName: 'Frenos (ejemplo)',
+      vehicleDescription: null,
+      plate: null,
+      createdAt: iso(now - 40 * DAY),
+      photos: PROBLEM_PHOTOS_LIMIT,
+    }),
+  ])
 
   return store
 }
 
 const g = globalThis as typeof globalThis & { __whatsappInboxMock?: Store }
 function store(): Store {
+  // Un store sembrado antes de AUT-170 (HMR) no tiene pedidos: se vuelve a sembrar.
+  if (g.__whatsappInboxMock && !g.__whatsappInboxMock.quoteRequests) g.__whatsappInboxMock = undefined
   g.__whatsappInboxMock ??= seed()
   return g.__whatsappInboxMock
 }
@@ -368,7 +421,7 @@ function fail(
   status: number,
   code: string,
   message: string,
-  extra: { sessionWindowExpiresAt?: string | null; replyState?: string | null } = {},
+  extra: { sessionWindowExpiresAt?: string | null; replyState?: string | null; reason?: string; limit?: number } = {},
 ): never {
   throw new Error(
     whatsappInboxErrorMessage({
@@ -377,6 +430,8 @@ function fail(
       message,
       sessionWindowExpiresAt: extra.sessionWindowExpiresAt ?? null,
       replyState: extra.replyState ?? null,
+      reason: extra.reason ?? null,
+      limit: extra.limit ?? null,
     }),
   )
 }
@@ -578,4 +633,86 @@ export async function mockAttachmentUrl(_input: { fileId: string }): Promise<Att
     '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240"><rect width="100%" height="100%" fill="#F3F4F6"/>' +
     '<text x="50%" y="50%" text-anchor="middle" font-family="sans-serif" font-size="18" fill="#6B7280">Adjunto de ejemplo</text></svg>'
   return { url: `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`, expiresAt: iso(Date.now() + 15 * MIN) }
+}
+
+// ── Adjuntos → pedidos (AUT-170, contrato §4–§6) ──
+
+/** 404 uniforme: conversación desconocida o de la línea de proveedores. */
+function getCustomerConv(s: Store, id: string): ConvRecord {
+  const c = getConv(s, id)
+  if (c.partners.length > 0) fail(404, 'NOT_FOUND', 'Not found')
+  return c
+}
+
+function candidateOf(q: QuoteRecord): QuoteRequestCandidate {
+  const { photoFileIds, ...rest } = q
+  return { ...rest, problemPhotoCount: photoFileIds.size }
+}
+
+/** §4 */
+export async function mockConversationQuoteRequests(input: { conversationId: string }): Promise<QuoteRequestCandidates> {
+  await delay()
+  const s = store()
+  const c = getCustomerConv(s, input.conversationId)
+  const items = (s.quoteRequests.get(c.id) ?? []).map(candidateOf).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+  return { items, serverNow: iso(Date.now()) }
+}
+
+function findAttachment(s: Store, conversationId: string, attachmentId: string) {
+  for (const m of s.messages.values()) {
+    if (m.conversationId !== conversationId) continue
+    const a = m.attachments.find((x) => x.id === attachmentId)
+    if (a) return { message: m, attachment: a }
+  }
+  return fail(404, 'NOT_FOUND', 'Not found')
+}
+
+function locate(s: Store, input: { conversationId: string; attachmentId: string; quoteRequestId: string }) {
+  const c = getCustomerConv(s, input.conversationId)
+  const found = findAttachment(s, c.id, input.attachmentId)
+  const q = (s.quoteRequests.get(c.id) ?? []).find((x) => x.id === input.quoteRequestId)
+  if (!q) fail(404, 'NOT_FOUND', 'Not found')
+  return { ...found, quote: q }
+}
+
+/** §5 */
+export async function mockAssignAttachment(input: {
+  conversationId: string
+  attachmentId: string
+  quoteRequestId: string
+}): Promise<AttachmentAssignmentResult> {
+  await delay()
+  const s = store()
+  const { message, attachment, quote } = locate(s, input)
+  if (!attachment.assignable) {
+    fail(422, 'ATTACHMENT_NOT_ASSIGNABLE', 'Attachment is not assignable', {
+      reason: attachment.status !== 'stored' ? 'not_stored' : 'not_an_image',
+    })
+  }
+  const fileId = attachment.fileId!
+  if (!quote.photoFileIds.has(fileId)) {
+    if (quote.photoFileIds.size >= PROBLEM_PHOTOS_LIMIT) {
+      fail(422, 'PROBLEM_PHOTOS_LIMIT_REACHED', 'Problem photos limit reached', { limit: PROBLEM_PHOTOS_LIMIT })
+    }
+    quote.photoFileIds.add(fileId)
+    attachment.assignments = [...attachment.assignments, { quoteRequestId: quote.id, publicCode: quote.publicCode, closed: quote.closed }]
+    message.version = ++s.version
+  }
+  return { attachment: { ...attachment }, serverNow: iso(Date.now()) }
+}
+
+/** §6 */
+export async function mockUnassignAttachment(input: {
+  conversationId: string
+  attachmentId: string
+  quoteRequestId: string
+}): Promise<AttachmentAssignmentResult> {
+  await delay()
+  const s = store()
+  const { message, attachment, quote } = locate(s, input)
+  if (attachment.fileId && quote.photoFileIds.delete(attachment.fileId)) {
+    attachment.assignments = attachment.assignments.filter((x) => x.quoteRequestId !== quote.id)
+    message.version = ++s.version
+  }
+  return { attachment: { ...attachment }, serverNow: iso(Date.now()) }
 }

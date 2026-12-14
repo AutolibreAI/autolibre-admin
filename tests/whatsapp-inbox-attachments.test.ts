@@ -176,3 +176,64 @@ test('tamaño legible', () => {
   assert.equal(W.formatAttachmentSize(20_000), '20 KB')
   assert.equal(W.formatAttachmentSize(1_200_000), '1,2 MB')
 })
+
+// ── A4: candidatos y asignación ──────────────────────────────────────────────
+
+const candidate = {
+  id: '55555555-5555-4555-8555-555555555555',
+  publicCode: 'AL-1001',
+  status: 'contacted',
+  closed: false,
+  serviceName: 'Chapa y pintura',
+  vehicleDescription: 'Fiat Cronos 2021',
+  plate: 'AE123CD',
+  problemPhotoCount: 2,
+  createdAt: '2026-12-14T09:00:00.000Z',
+}
+
+test('candidatos: forma del contrato §4, status crudo', () => {
+  const r = W.quoteRequestCandidatesSchema.parse({ items: [candidate, { ...candidate, status: 'nuevo_estado' }], serverNow: 'x' })
+  assert.equal(r.items.length, 2)
+  assert.equal(r.items[1]!.status, 'nuevo_estado')
+})
+
+test('candidatos: nullables del contrato', () => {
+  const r = W.quoteRequestCandidatesSchema.parse({
+    items: [{ ...candidate, serviceName: null, vehicleDescription: null, plate: null }],
+    serverNow: 'x',
+  })
+  assert.equal(r.items[0]!.plate, null)
+})
+
+test('resultado de asignar/desasignar: el adjunto actualizado', () => {
+  const r = W.attachmentAssignmentResultSchema.parse({ attachment, serverNow: 'x' })
+  assert.equal(r.attachment.assignments[0]!.publicCode, 'AL-1001')
+})
+
+test('inputs: todo uuid, nunca un número', () => {
+  const ok = { conversationId: candidate.id, attachmentId: attachment.id, quoteRequestId: candidate.id }
+  assert.equal(W.assignAttachmentInputSchema.safeParse(ok).success, true)
+  assert.equal(W.assignAttachmentInputSchema.safeParse({ ...ok, quoteRequestId: 'AL-1001' }).success, false)
+  assert.equal(W.unassignAttachmentInputSchema.safeParse(ok).success, true)
+  assert.equal(W.conversationQuoteRequestsInputSchema.safeParse({ conversationId: '+5491100000000' }).success, false)
+})
+
+const err = (detail: Record<string, unknown>) =>
+  W.whatsappInboxErrorMessage({ status: 422, code: '', message: 'm', sessionWindowExpiresAt: null, replyState: null, ...detail })
+
+test('error 422: reason y limit viajan en la sentinela', () => {
+  const d = W.parseWhatsAppInboxError(err({ code: 'PROBLEM_PHOTOS_LIMIT_REACHED', limit: 6 }))!
+  assert.equal(d.limit, 6)
+  assert.equal(d.reason, null)
+  const d2 = W.parseWhatsAppInboxError(err({ code: 'ATTACHMENT_NOT_ASSIGNABLE', reason: 'not_stored' }))!
+  assert.equal(d2.reason, 'not_stored')
+})
+
+test('error de asignación legible', () => {
+  assert.match(W.readableAssignmentError(err({ code: 'PROBLEM_PHOTOS_LIMIT_REACHED', limit: 6 })), /6 fotos/)
+  assert.match(W.readableAssignmentError(err({ code: 'ATTACHMENT_NOT_ASSIGNABLE', reason: 'not_stored' })), /descarg/)
+  assert.match(W.readableAssignmentError(err({ code: 'ATTACHMENT_NOT_ASSIGNABLE', reason: 'not_an_image' })), /fotos/)
+  assert.match(W.readableAssignmentError(err({ code: 'ATTACHMENT_NOT_ASSIGNABLE', reason: 'otra' })), /no se puede asignar/i)
+  assert.match(W.readableAssignmentError(err({ status: 404, code: 'NOT_FOUND' })), /ya no/)
+  assert.match(W.readableAssignmentError(err({ status: 404, code: '' })), /todavía no/)
+})

@@ -1,42 +1,53 @@
 import { createServerFn } from '@tanstack/react-start'
 import {
+  assignAttachmentInputSchema,
   attachmentUrlInputSchema,
   conversationChangesInputSchema,
+  conversationQuoteRequestsInputSchema,
   listConversationsInputSchema,
   markReadInputSchema,
   messageChangesInputSchema,
   partnerConversationsInputSchema,
   sendMessageInputSchema,
   threadInputSchema,
+  unassignAttachmentInputSchema,
+  type AttachmentAssignmentResult,
   type AttachmentSignedUrl,
   type ConversationChanges,
   type ConversationPage,
   type MessageChanges,
   type PartnerConversations,
+  type QuoteRequestCandidates,
   type ReadResult,
   type SendResult,
   type ThreadPage,
 } from '~/lib/whatsapp-inbox'
 import {
   adminFileSignedUrl,
+  assignWhatsAppAttachment,
   getWhatsAppConversationsByPartner,
   getWhatsAppThread,
+  listWhatsAppConversationQuoteRequests,
   listWhatsAppConversations,
   markWhatsAppConversationRead,
   sendWhatsAppMessage,
+  unassignWhatsAppAttachment,
   whatsappConversationChanges,
   whatsappMessageChanges,
 } from '~/server/backend'
 import { requestSignal } from '~/server/request'
 import {
+  mockAssignAttachment,
   mockAttachmentUrl,
   mockConversationChanges,
+  mockConversationQuoteRequests,
   mockConversationsByPartner,
   mockListConversations,
   mockMarkRead,
   mockMessageChanges,
   mockSendMessage,
   mockThread,
+  mockUnassignAttachment,
 } from '~/mocks/whatsapp-inbox'
 import { adminMiddleware } from './middleware'
 
@@ -133,4 +144,32 @@ export const getWhatsAppAttachmentUrlFn = createServerFn({ method: 'POST' })
   .validator(attachmentUrlInputSchema)
   .handler(async ({ data }): Promise<AttachmentSignedUrl> =>
     useMock() ? mockAttachmentUrl(data) : adminFileSignedUrl(data.fileId),
+  )
+
+/**
+ * Los pedidos a los que se puede asignar un adjunto (AUT-170, contrato §4).
+ * La UI sólo lo llama para un adjunto con `assignable: true`, así que contra un
+ * backend sin el endpoint nunca se dispara.
+ */
+export const listWhatsAppConversationQuoteRequestsFn = createServerFn({ method: 'GET' })
+  .middleware([adminMiddleware])
+  .validator(conversationQuoteRequestsInputSchema)
+  .handler(async ({ data }): Promise<QuoteRequestCandidates> =>
+    useMock() ? mockConversationQuoteRequests(data) : listWhatsAppConversationQuoteRequests(data, { signal: requestSignal() }),
+  )
+
+/** §5 · Vincula la foto al pedido como foto del problema. Idempotente. */
+export const assignWhatsAppAttachmentFn = createServerFn({ method: 'POST' })
+  .middleware([adminMiddleware])
+  .validator(assignAttachmentInputSchema)
+  .handler(async ({ data }): Promise<AttachmentAssignmentResult> =>
+    useMock() ? mockAssignAttachment(data) : assignWhatsAppAttachment(data),
+  )
+
+/** §6 · Desvincula. Idempotente (el server function es POST; al backend va DELETE). */
+export const unassignWhatsAppAttachmentFn = createServerFn({ method: 'POST' })
+  .middleware([adminMiddleware])
+  .validator(unassignAttachmentInputSchema)
+  .handler(async ({ data }): Promise<AttachmentAssignmentResult> =>
+    useMock() ? mockUnassignAttachment(data) : unassignWhatsAppAttachment(data),
   )
