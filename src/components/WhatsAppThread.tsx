@@ -16,12 +16,15 @@ import {
   readableWhatsAppInboxError,
   REPLY_STATE_LABELS,
   WHATSAPP_TEXT_MAX_LENGTH,
+  withAttachment,
   type ThreadPage,
+  type WhatsAppAttachment as WhatsAppAttachmentData,
   type WhatsAppConversation,
   type WhatsAppMessage,
 } from '~/lib/whatsapp-inbox'
 import { useInbox, useServerClock } from '~/components/WhatsAppInbox'
 import { WhatsAppAttachment } from '~/components/WhatsAppAttachment'
+import { WhatsAppAttachmentAssign } from '~/components/WhatsAppAttachmentAssign'
 import { Button } from '~/components/ui/button'
 import { Textarea } from '~/components/ui/textarea'
 
@@ -101,6 +104,22 @@ export function WhatsAppThread({ initial, onBack }: { initial: ThreadPage; onBac
     setMessages((prev) => upsertMessages(prev, rows))
     const ids = new Set(rows.map((r) => r.clientMessageId).filter(Boolean))
     if (ids.size) setPending((prev) => prev.filter((p) => !ids.has(p.clientMessageId)))
+  }, [])
+
+  /** Asignar/desasignar devuelve el adjunto actualizado: se reemplaza en su mensaje sin esperar al sondeo. */
+  const applyAttachment = useCallback((a: WhatsAppAttachmentData) => {
+    setMessages((prev) => {
+      let changed = false
+      const next = new Map(prev)
+      for (const [id, m] of prev) {
+        const updated = withAttachment(m, a)
+        if (updated !== m) {
+          next.set(id, updated)
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
   }, [])
 
   // ── Cambios del hilo: cuando el feed de la lista trae esta conversación ──
@@ -281,7 +300,7 @@ export function WhatsAppThread({ initial, onBack }: { initial: ThreadPage; onBac
           return (
             <Fragment key={m.id}>
               {day !== prevDay ? <DaySeparator iso={m.createdAt} /> : null}
-              <MessageBubble message={m} />
+              <MessageBubble message={m} onAttachmentChange={applyAttachment} />
             </Fragment>
           )
         })}
@@ -384,14 +403,18 @@ function authorLabel(m: WhatsAppMessage): string {
 }
 
 /** Los adjuntos van debajo del cuerpo, sea cual sea el kind (texto + foto, `media`, uno nuevo). */
-function MessageContent({ m }: { m: WhatsAppMessage }) {
+function MessageContent({ m, onAttachmentChange }: { m: WhatsAppMessage; onAttachmentChange: (a: WhatsAppAttachmentData) => void }) {
   return (
     <>
       <MessageBody m={m} />
       {m.attachments.length > 0 ? (
         <div className={cn(m.kind !== 'media' && 'mt-1.5')}>
           {m.attachments.map((a) => (
-            <WhatsAppAttachment key={a.id} attachment={a} />
+            <WhatsAppAttachment
+              key={a.id}
+              attachment={a}
+              footer={<WhatsAppAttachmentAssign conversationId={m.conversationId} attachment={a} onChange={onAttachmentChange} />}
+            />
           ))}
         </div>
       ) : null}
@@ -476,7 +499,13 @@ function StatusIcon({ status }: { status: string | null }) {
   ) : null
 }
 
-function MessageBubble({ message: m }: { message: WhatsAppMessage }) {
+function MessageBubble({
+  message: m,
+  onAttachmentChange,
+}: {
+  message: WhatsAppMessage
+  onAttachmentChange: (a: WhatsAppAttachmentData) => void
+}) {
   const out = m.direction === 'outbound'
   const failed = m.status === 'failed' || m.status === 'undelivered'
   return (
@@ -489,7 +518,7 @@ function MessageBubble({ message: m }: { message: WhatsAppMessage }) {
         )}
       >
         {out ? <div className="mb-0.5 text-[11px] font-medium text-muted-foreground">{authorLabel(m)}</div> : null}
-        <MessageContent m={m} />
+        <MessageContent m={m} onAttachmentChange={onAttachmentChange} />
         <div className="mt-1 flex items-center justify-end gap-1 text-[11px] text-muted-foreground tabular-nums">
           {timeFmt.format(new Date(m.createdAt))}
           {out ? <StatusIcon status={m.status} /> : null}

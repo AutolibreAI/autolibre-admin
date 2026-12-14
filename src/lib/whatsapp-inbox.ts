@@ -371,6 +371,49 @@ export function readableWhatsAppInboxError(raw: string): string {
   return detail.message || `Error ${detail.status}`
 }
 
+/** Copy de la asignación — PROVISIONAL, igual que el de los adjuntos. */
+export const ATTACHMENT_ASSIGN_COPY = {
+  trigger: 'Asignar a pedido',
+  title: 'Pedidos de este contacto',
+  loading: 'Buscando pedidos…',
+  empty: 'Este contacto no tiene pedidos.',
+  assign: 'Asignar',
+  unassign: 'Quitar',
+  full: 'Lleno',
+  closed: 'Cerrado',
+  assignedTo: 'En el pedido',
+  photos: 'fotos',
+} as const
+
+export type CandidateAction = 'assign' | 'unassign' | 'full'
+
+/** Quitar si la foto ya está en ese pedido (aunque esté lleno); lleno con 6; si no, asignar. */
+export function candidateAction(
+  c: Pick<QuoteRequestCandidate, 'id' | 'problemPhotoCount'>,
+  a: Pick<WhatsAppAttachment, 'assignments'>,
+): CandidateAction {
+  if (a.assignments.some((x) => x.quoteRequestId === c.id)) return 'unassign'
+  if (c.problemPhotoCount >= PROBLEM_PHOTOS_LIMIT) return 'full'
+  return 'assign'
+}
+
+export function candidateDescription(c: Pick<QuoteRequestCandidate, 'serviceName' | 'vehicleDescription' | 'plate'>): string {
+  const parts = [c.serviceName, c.vehicleDescription, c.plate].filter((x): x is string => !!x)
+  return parts.length ? parts.join(' · ') : 'Sin datos del trabajo'
+}
+
+/** El mensaje con el adjunto reemplazado por id; el MISMO objeto si no lo contiene. */
+export function withAttachment(m: WhatsAppMessage, a: WhatsAppAttachment): WhatsAppMessage {
+  if (!m.attachments.some((x) => x.id === a.id)) return m
+  return { ...m, attachments: m.attachments.map((x) => (x.id === a.id ? a : x)) }
+}
+
+/** Feedback inmediato en la lista abierta, sin volver a pedirla. */
+export function adjustPhotoCount<T extends Pick<QuoteRequestCandidate, 'problemPhotoCount'>>(c: T, done: 'assign' | 'unassign'): T {
+  const n = done === 'assign' ? c.problemPhotoCount + 1 : c.problemPhotoCount - 1
+  return { ...c, problemPhotoCount: Math.min(PROBLEM_PHOTOS_LIMIT, Math.max(0, n)) }
+}
+
 /** Los errores de §4–§6 (candidatos, asignar, desasignar). */
 export function readableAssignmentError(raw: string): string {
   const detail = parseWhatsAppInboxError(raw)

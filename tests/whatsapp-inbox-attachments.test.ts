@@ -237,3 +237,38 @@ test('error de asignación legible', () => {
   assert.match(W.readableAssignmentError(err({ status: 404, code: 'NOT_FOUND' })), /ya no/)
   assert.match(W.readableAssignmentError(err({ status: 404, code: '' })), /todavía no/)
 })
+
+// ── A5: elegir el pedido de un adjunto ───────────────────────────────────────
+
+const parsedAttachment = W.whatsappAttachmentSchema.parse(attachment)
+
+test('acción por candidato: quitar si ya está, lleno con 6, si no asignar', () => {
+  assert.equal(W.candidateAction(candidate, parsedAttachment), 'unassign')
+  const other = { ...candidate, id: '66666666-6666-4666-8666-666666666666' }
+  assert.equal(W.candidateAction(other, parsedAttachment), 'assign')
+  assert.equal(W.candidateAction({ ...other, problemPhotoCount: 6 }, parsedAttachment), 'full')
+  // Ya vinculado a un pedido lleno: se puede quitar igual.
+  assert.equal(W.candidateAction({ ...candidate, problemPhotoCount: 6 }, parsedAttachment), 'unassign')
+})
+
+test('descripción del candidato: sólo lo que hay', () => {
+  assert.equal(W.candidateDescription(candidate), 'Chapa y pintura · Fiat Cronos 2021 · AE123CD')
+  assert.equal(W.candidateDescription({ ...candidate, serviceName: null, vehicleDescription: null, plate: null }), 'Sin datos del trabajo')
+})
+
+test('reemplazar un adjunto en su mensaje (por id), sin tocar los demás', () => {
+  const m = W.whatsappMessageSchema.parse({ ...baseMessage, kind: 'media', text: null, attachments: [attachment] })
+  const updated = { ...parsedAttachment, assignments: [] }
+  const next = W.withAttachment(m, updated)
+  assert.notEqual(next, m)
+  assert.deepEqual(next.attachments[0]!.assignments, [])
+  const unrelated = W.whatsappMessageSchema.parse(baseMessage)
+  assert.equal(W.withAttachment(unrelated, updated), unrelated)
+})
+
+test('ajuste local del conteo de fotos tras asignar o quitar', () => {
+  assert.equal(W.adjustPhotoCount(candidate, 'assign').problemPhotoCount, 3)
+  assert.equal(W.adjustPhotoCount(candidate, 'unassign').problemPhotoCount, 1)
+  assert.equal(W.adjustPhotoCount({ ...candidate, problemPhotoCount: 0 }, 'unassign').problemPhotoCount, 0)
+  assert.equal(W.adjustPhotoCount({ ...candidate, problemPhotoCount: 6 }, 'assign').problemPhotoCount, 6)
+})
