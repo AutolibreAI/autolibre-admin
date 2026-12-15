@@ -159,6 +159,13 @@ export const whatsappConversationSchema = z.object({
 })
 export type WhatsAppConversation = z.infer<typeof whatsappConversationSchema>
 
+/**
+ * No leídas por línea, sobre TODAS las conversaciones (no sobre la página).
+ * Opcional: un backend anterior no lo manda y se cuenta sobre lo cargado.
+ */
+const unreadByBackendLineSchema = z.object({ partners: z.number().int(), customers: z.number().int() }).optional()
+export type UnreadByBackendLine = z.infer<typeof unreadByBackendLineSchema>
+
 /** 1 · `GET /conversations` — `lastMessageAt` desc. */
 export const conversationPageSchema = z.object({
   items: z.array(whatsappConversationSchema),
@@ -166,6 +173,7 @@ export const conversationPageSchema = z.object({
   /** Desde dónde arrancar el sondeo de cambios. */
   changesAfter: z.string(),
   unreadConversations: z.number().int(),
+  unreadConversationsByLine: unreadByBackendLineSchema,
   serverNow: z.string(),
 })
 export type ConversationPage = z.infer<typeof conversationPageSchema>
@@ -177,6 +185,7 @@ export const conversationChangesSchema = z.object({
   nextAfter: z.string(),
   hasMore: z.boolean(),
   unreadConversations: z.number().int(),
+  unreadConversationsByLine: unreadByBackendLineSchema,
   serverNow: z.string(),
 })
 export type ConversationChanges = z.infer<typeof conversationChangesSchema>
@@ -799,6 +808,30 @@ export function conversationLine(c: Pick<WhatsAppConversation, 'line' | 'partner
   return c.partners.length > 0 ? 'proveedores' : 'usuarios'
 }
 
+/**
+ * El contador de cada pestaña: el del backend si lo manda (cubre también las
+ * conversaciones que no se cargaron), si no el de lo cargado.
+ */
+export function unreadCounts(
+  conversations: ReadonlyArray<WhatsAppConversation>,
+  byLine: UnreadByBackendLine,
+): Record<WhatsAppLine, number> {
+  return byLine ? { proveedores: byLine.partners, usuarios: byLine.customers } : unreadByLine(conversations)
+}
+
+/**
+ * Cuántas no leídas de una pestaña NO están en la lista porque siguen en
+ * páginas sin cargar. Sin más páginas es 0: la diferencia es el desfase del feed.
+ */
+export function hiddenUnread(
+  line: WhatsAppLine,
+  conversations: ReadonlyArray<WhatsAppConversation>,
+  counts: Record<WhatsAppLine, number>,
+  hasMorePages: boolean,
+): number {
+  return hasMorePages ? Math.max(0, counts[line] - unreadByLine(conversations)[line]) : 0
+}
+
 /** Conversaciones no leídas por pestaña, sobre lo cargado. */
 export function unreadByLine(conversations: ReadonlyArray<WhatsAppConversation>): Record<WhatsAppLine, number> {
   const out: Record<WhatsAppLine, number> = { proveedores: 0, usuarios: 0 }
@@ -826,3 +859,51 @@ export function compareUnreadFirst(a: WhatsAppConversation, b: WhatsAppConversat
 export function compareConversations(a: WhatsAppConversation, b: WhatsAppConversation) {
   return a.lastMessageAt === b.lastMessageAt ? (a.id < b.id ? -1 : 1) : a.lastMessageAt < b.lastMessageAt ? 1 : -1
 }
+
+// ── Merge de lo que llega ───────────────────────────────────────────────────
+
+/**
+ * Suma filas al estado por id. El backend entrega al-menos-una-vez y hay
+ * varios pedidos en vuelo: una versión MÁS VIEJA nunca pisa a una nueva.
+ */
+export function mergeConversations(
+  prev: ReadonlyMap<string, WhatsAppConversation>,
+  rows: ReadonlyArray<WhatsAppConversation>,
+): Map<string, WhatsAppConversation> {
+  const next = new Map(prev)
+  for (const r of rows) {
+    const old = next.get(r.id)
+    if (!old || old.updatedAt <= r.updatedAt) next.set(r.id, r)
+  }
+  return next
+}
+
+/** Igual para los mensajes: el reloj de un mensaje es `statusUpdatedAt`. */
+export function mergeMessages(
+  prev: ReadonlyMap<string, WhatsAppMessage>,
+  rows: ReadonlyArray<WhatsAppMessage>,
+): Map<string, WhatsAppMessage> {
+  const next = new Map(prev)
+  for (const r of rows) {
+    const old = next.get(r.id)
+    if (!old || (old.statusUpdatedAt ?? '') <= (r.statusUpdatedAt ?? '')) next.set(r.id, r)
+  }
+  return next
+}
+
+/**
+ * El backend cuenta las no leídas EN VIVO pero su feed de cambios se queda 2 s
+ * atrás (`WHATSAPP_FEED_SETTLE_MS`): un mensaje de esos 2 s sube el contador en
+ * una vuelta y trae la conversación recién en la siguiente. `true` = el
+ * contador subió más de lo que el lote explica: hay que volver a pedir pronto.
+ */
+export function unreadAheadOfFeed(
+  before: number,
+  after: number,
+  items: ReadonlyArray<Pick<WhatsAppConversation, 'unread'>>,
+): boolean {
+  return after - before > items.filter((c) => c.unread).length
+}
+
+/** Un poco más que los 2 s del feed. */
+export const FEED_SETTLE_RETRY_MS = 2_500

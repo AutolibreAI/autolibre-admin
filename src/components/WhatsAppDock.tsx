@@ -9,7 +9,7 @@ import {
   conversationLine,
   defaultLine,
   readableWhatsAppInboxError,
-  unreadByLine,
+  hiddenUnread,
   type ConversationPage,
   type ThreadPage,
   type WhatsAppConversation,
@@ -152,9 +152,10 @@ function DockInbox({ initial }: { initial: ConversationPage }) {
   const [openId, setOpenId] = useState<string | undefined>(undefined)
   return (
     <WhatsAppInboxProvider initial={initial} openConversationId={openId}>
-      {({ conversations, error, nextCursor, loadMore, loadingMore, nowMs }) => (
+      {({ conversations, counts, error, nextCursor, loadMore, loadingMore, nowMs }) => (
         <DockTabs
           conversations={conversations}
+          counts={counts}
           error={error}
           nextCursor={nextCursor}
           loadMore={loadMore}
@@ -170,6 +171,7 @@ function DockInbox({ initial }: { initial: ConversationPage }) {
 
 function DockTabs({
   conversations,
+  counts,
   error,
   nextCursor,
   loadMore,
@@ -179,6 +181,7 @@ function DockTabs({
   setOpenId,
 }: {
   conversations: Array<WhatsAppConversation>
+  counts: Record<WhatsAppLine, number>
   error: string | null
   nextCursor: string | null
   loadMore: () => Promise<void>
@@ -187,7 +190,6 @@ function DockTabs({
   openId: string | undefined
   setOpenId: (id: string | undefined) => void
 }) {
-  const counts = unreadByLine(conversations)
   // Abre en la pestaña con no leídas (Proveedores si las dos). Se decide UNA
   // vez: que llegue un mensaje en la otra no te cambia de pestaña.
   const [line, setLine] = useState<WhatsAppLine>(() => defaultLine(counts))
@@ -233,6 +235,7 @@ function DockTabs({
         <div className="min-h-0 flex-1 overflow-y-auto">
           <ConversationList
             conversations={visible}
+            hiddenUnread={hiddenUnread(line, conversations, counts, nextCursor !== null)}
             activeId={undefined}
             nowMs={nowMs}
             nextCursor={nextCursor}

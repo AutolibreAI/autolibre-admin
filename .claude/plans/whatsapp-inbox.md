@@ -172,3 +172,33 @@ los endpoints; por eso todo es tolerante.
   vencimiento de la firma, modo de render, errores de asignación y los helpers del selector.
 - **Sin verificar en el navegador** (pide login de Clerk) ni contra el backend real (los endpoints
   §4–§6 todavía no existen al escribir esto).
+
+## El contador avisaba y la bandeja no mostraba el mensaje — 2026-12-15
+
+Contador, lista e hilo se actualizan por caminos distintos, y el estado se siembra UNA vez de lo que
+trae el loader. Causas, de la que obligaba a recargar a la que sólo demoraba:
+
+1. **Hilo reabierto con el caché del router.** Volver a un hilo lo montaba con los mensajes de la vez
+   anterior (30 s fresco, 5 min guardado), y el hilo sólo pedía cambios cuando `changeSignal` subía
+   DESPUÉS de montar: la señal de lo que llegó en el medio ya estaba consumida. La recarga de fondo
+   del router también se descartaba. Ahora el hilo pide sus cambios **al montar**, desde el cursor de
+   esa página, y mergea si `initial` cambia.
+2. **Lista vieja al entrar.** Mismo caché, más el preload al pasar el mouse por el menú, y el primer
+   sondeo a los 15 s. La ruta `/whatsapp` va con `gcTime: 0` y `preload: false`. No los saques.
+3. **El backend cuenta en vivo y su feed va 2 s atrás** (`WHATSAPP_FEED_SETTLE_MS`): una vuelta podía
+   traer «1 sin leer» sin la conversación. `unreadAheadOfFeed` → otra vuelta a los 2,5 s.
+4. **Sondeo** (`~/lib/poller`): un `poke` con un pedido en vuelo se perdía y un pedido colgado lo
+   mataba. Ahora se anota / vence a los 45 s. Despierta con visibilidad, foco y reconexión.
+5. **Cursor vencido (24 h)**: recargaba la lista y no le avisaba al hilo abierto.
+6. **No leídas en páginas sin cargar**: contaban en el total y no se veían en ningún lado. Las pestañas
+   usan `unreadConversationsByLine` del backend y la lista avisa «Hay N sin leer más abajo».
+
+Reglas: **nunca adelantar `updatedAt` en un cambio optimista** (descarta la versión del backend que
+viene en camino); todo lo que llega pasa por `mergeConversations` / `mergeMessages`.
+
+## Buscador — falta el backend (2026-12-15)
+
+`GET /admin/whatsapp/conversations` acepta sólo `cursor`, `limit`, `line` y `waitingForHuman`; otro
+parámetro es 400. No se hizo una búsqueda sobre lo cargado: parecería completa y no lo es. Al
+hacerlo: el número NO puede ir en una URL (ni `?whatsappQ=` ni la query al backend), y una
+conversación de clientes hoy no tiene nombre (la respuesta trae `phone` y `partners`, nada más).

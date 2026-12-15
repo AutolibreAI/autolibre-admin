@@ -11,7 +11,7 @@ import {
   conversationLine,
   defaultLine,
   readableWhatsAppInboxError,
-  unreadByLine,
+  hiddenUnread,
   whatsappLineParam,
   whatsappWaitingParam,
 } from '~/lib/whatsapp-inbox'
@@ -41,6 +41,11 @@ export const Route = createFileRoute('/_authed/whatsapp')({
   // La pestaña (Proveedores / Usuarios). Sin ella, la que tiene no leídas.
   // `whatsappWaiting`: el filtro «Esperando a una persona», sólo en Usuarios.
   validateSearch: z.object({ whatsappLine: whatsappLineParam, whatsappWaiting: whatsappWaitingParam }),
+  // Sin caché del router: entrar a la bandeja pide SIEMPRE la lista. Con los
+  // 30 s por default (y el preload al pasar el mouse por el menú) se montaba con
+  // una página vieja: el contador ya decía «1 sin leer» y la lista no la tenía.
+  gcTime: 0,
+  preload: false,
   loader: async ({ abortController }) => {
     const [page, source] = await Promise.all([
       listWhatsAppConversationsFn({ data: {}, signal: abortController.signal }),
@@ -116,8 +121,7 @@ function WhatsAppLayout() {
 
   return (
     <WhatsAppInboxProvider initial={page} openConversationId={conversationId}>
-      {({ conversations, unreadConversations, error, nextCursor, loadMore, loadingMore, nowMs, waiting }) => {
-        const counts = unreadByLine(conversations)
+      {({ conversations, unreadConversations, counts, error, nextCursor, loadMore, loadingMore, nowMs, waiting }) => {
         const line = search.whatsappLine ?? (search.whatsappWaiting ? 'usuarios' : defaultLine(counts))
         // El filtro sólo existe en Usuarios (la línea del bot) y si el backend lo tiene.
         const onlyWaiting = line === 'usuarios' && waiting.supported === true && search.whatsappWaiting === true
@@ -227,6 +231,7 @@ function WhatsAppLayout() {
                     ? 'Todavía no hay conversaciones de usuarios en esta línea.'
                     : 'Todavía no hay conversaciones de proveedores.'
                 }
+                hiddenUnread={onlyWaiting ? 0 : hiddenUnread(line, conversations, counts, nextCursor !== null)}
                 activeId={conversationId}
                 nowMs={nowMs}
                 nextCursor={nextCursor}

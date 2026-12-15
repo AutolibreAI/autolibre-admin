@@ -5,17 +5,24 @@ import {
   afterHumanReply,
   botTakeoverNotice,
   canReleaseToBot,
+  conversationChangesSchema,
   conversationLine,
   handlingLabel,
+  hiddenUnread,
   listConversationsInputSchema,
+  mergeConversations,
+  mergeMessages,
   releaseToBotErrorText,
   releaseToBotResultSchema,
+  unreadAheadOfFeed,
   unreadByLine,
+  unreadCounts,
   waitingFilterUnsupported,
   waitingSinceLabel,
   whatsappConversationSchema,
   whatsappInboxErrorMessage,
   type WhatsAppConversation,
+  type WhatsAppMessage,
 } from '../src/lib/whatsapp-inbox.ts'
 
 const TALLER = { id: 'p1', name: 'Taller de ejemplo' }
@@ -190,4 +197,59 @@ test('después de responder, la conversación pasa a persona y se ofrece «Devol
   assert.equal(canReleaseToBot(after), true)
   // En talleres no cambia nada.
   assert.deepEqual(afterHumanReply({ line: 'partners', handling: null }), { line: 'partners', handling: null })
+})
+
+// ── Contador contra lista ───────────────────────────────────────────────────
+
+const conv = (id: string, extra: Partial<WhatsAppConversation> = {}) =>
+  ({ ...whatsappConversationSchema.parse(conversationJson({ line: 'partners' })), id, ...extra }) as WhatsAppConversation
+
+test('el merge suma las nuevas, reemplaza con lo más nuevo y no pierde lo cargado', () => {
+  const prev = new Map([['a', conv('a', { updatedAt: '2026-12-03T12:00:02.000Z', unreadCount: 2 })], ['b', conv('b')]])
+  const next = mergeConversations(prev, [
+    conv('a', { updatedAt: '2026-12-03T12:00:01.000Z', unreadCount: 1 }), // respuesta vieja, llegó tarde
+    conv('c'),
+  ])
+  assert.deepEqual([...next.keys()], ['a', 'b', 'c'])
+  assert.equal(next.get('a')!.unreadCount, 2)
+  assert.equal(mergeConversations(next, [conv('a', { updatedAt: '2026-12-03T12:00:03.000Z', unreadCount: 3 })]).get('a')!.unreadCount, 3)
+})
+
+test('un mensaje con un estado más viejo no pisa al nuevo', () => {
+  const msg = (status: string, statusUpdatedAt: string | null) => ({ id: 'm', status, statusUpdatedAt }) as WhatsAppMessage
+  const read = mergeMessages(new Map(), [msg('read', '2026-12-03T12:00:05.000Z')])
+  assert.equal(mergeMessages(read, [msg('sent', '2026-12-03T12:00:01.000Z')]).get('m')!.status, 'read')
+  assert.equal(mergeMessages(read, [msg('pending', null)]).get('m')!.status, 'read')
+  const inbound = mergeMessages(new Map(), [msg('a', null)])
+  assert.equal(mergeMessages(inbound, [msg('b', null)]).get('m')!.status, 'b')
+})
+
+test('el contador que sube sin su conversación pide de nuevo; explicado o bajando, no', () => {
+  assert.equal(unreadAheadOfFeed(0, 1, []), true)
+  assert.equal(unreadAheadOfFeed(0, 1, [{ unread: false }]), true)
+  assert.equal(unreadAheadOfFeed(0, 1, [{ unread: true }]), false)
+  assert.equal(unreadAheadOfFeed(2, 2, []), false)
+  assert.equal(unreadAheadOfFeed(2, 1, []), false)
+})
+
+test('el contador por pestaña es el del backend, y sin él el de lo cargado', () => {
+  const loaded = [conv('a', { unread: true }), conv('b', { line: 'customers' })]
+  assert.deepEqual(unreadCounts(loaded, { partners: 3, customers: 1 }), { proveedores: 3, usuarios: 1 })
+  assert.deepEqual(unreadCounts(loaded, undefined), { proveedores: 1, usuarios: 0 })
+})
+
+test('las no leídas sin cargar se avisan sólo si quedan páginas', () => {
+  const loaded = [conv('a', { unread: true })]
+  const counts = { proveedores: 3, usuarios: 1 }
+  assert.equal(hiddenUnread('proveedores', loaded, counts, true), 2)
+  assert.equal(hiddenUnread('usuarios', loaded, counts, true), 1)
+  assert.equal(hiddenUnread('proveedores', loaded, counts, false), 0)
+  assert.equal(hiddenUnread('proveedores', loaded, { proveedores: 0, usuarios: 0 }, true), 0)
+})
+
+test('el schema conserva el contador por línea y acepta un backend sin él', () => {
+  const base = { items: [], nextAfter: 'x', hasMore: false, unreadConversations: 2, serverNow: '2026-12-03T12:00:00.000Z' }
+  const byLine = { partners: 1, customers: 1 }
+  assert.deepEqual(conversationChangesSchema.parse({ ...base, unreadConversationsByLine: byLine }).unreadConversationsByLine, byLine)
+  assert.equal(conversationChangesSchema.parse(base).unreadConversationsByLine, undefined)
 })

@@ -519,6 +519,12 @@ function sortedConversations(s: Store, now: number) {
 
 // ── Los "endpoints" ─────────────────────────────────────────────────────────
 
+function unreadOf(all: Array<WhatsAppConversation>) {
+  const unread = all.filter((c) => c.unread)
+  const customers = unread.filter((c) => c.line === 'customers').length
+  return { unreadConversations: unread.length, unreadConversationsByLine: { partners: unread.length - customers, customers } }
+}
+
 /** 1 */
 export async function mockListConversations(input: {
   cursor?: string
@@ -542,7 +548,7 @@ export async function mockListConversations(input: {
     items: all.slice(offset, offset + limit),
     nextCursor: offset + limit < all.length ? String(offset + limit) : null,
     changesAfter: String(s.version),
-    unreadConversations: sortedConversations(s, now).filter((c) => c.unread).length,
+    ...unreadOf(sortedConversations(s, now)),
     serverNow: iso(now),
   }
 }
@@ -559,7 +565,7 @@ export async function mockConversationChanges(input: { after: string }): Promise
     items: all.filter((c) => convVersion(s, c) > after).map((c) => derive(s, c, now)),
     nextAfter: String(s.version),
     hasMore: false,
-    unreadConversations: all.map((c) => derive(s, c, now)).filter((c) => c.unread).length,
+    ...unreadOf(all.map((c) => derive(s, c, now))),
     serverNow: iso(now),
   }
 }

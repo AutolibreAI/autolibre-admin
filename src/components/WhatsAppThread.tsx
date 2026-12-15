@@ -20,6 +20,7 @@ import {
   effectiveReplyState,
   formatPhone,
   formatWindowLeft,
+  mergeMessages,
   MESSAGE_STATUS_LABELS,
   parseWhatsAppInboxError,
   readableWhatsAppInboxError,
@@ -68,14 +69,8 @@ const dayLabelFmt = new Intl.DateTimeFormat('es-AR', { weekday: 'long', day: 'nu
 const dayKeyFmt = new Intl.DateTimeFormat('en-CA', { timeZone: BA })
 const READ_DEBOUNCE_MS = 1_500
 const AT_BOTTOM_PX = 48
-
-function upsertMessages(prev: Map<string, WhatsAppMessage>, rows: Array<WhatsAppMessage>) {
-  if (rows.length === 0) return prev
-  const next = new Map(prev)
-  // Al-menos-una-vez: el que llega reemplaza por id.
-  for (const r of rows) next.set(r.id, r)
-  return next
-}
+const SYNC_TIMEOUT_MS = 30_000
+const SYNC_RETRY_MS = 15_000
 
 function usePageVisible() {
   const [visible, setVisible] = useState(() => typeof document === 'undefined' || !document.hidden)
@@ -97,7 +92,7 @@ export function WhatsAppThread({ initial, onBack }: { initial: ThreadPage; onBac
   const conversation = inbox.get(conversationId) ?? initial.conversation
   const nowMs = useServerClock(inbox.clockOffsetMs)
 
-  const [messages, setMessages] = useState(() => upsertMessages(new Map(), initial.items))
+  const [messages, setMessages] = useState(() => mergeMessages(new Map(), initial.items))
   const [pending, setPending] = useState<Array<PendingMessage>>([])
   const [olderCursor, setOlderCursor] = useState(initial.nextCursor)
   const [loadingOlder, setLoadingOlder] = useState(false)
@@ -112,7 +107,8 @@ export function WhatsAppThread({ initial, onBack }: { initial: ThreadPage; onBac
   }, [])
 
   const applyMessages = useCallback((rows: Array<WhatsAppMessage>) => {
-    setMessages((prev) => upsertMessages(prev, rows))
+    if (rows.length === 0) return
+    setMessages((prev) => mergeMessages(prev, rows))
     const ids = new Set(rows.map((r) => r.clientMessageId).filter(Boolean))
     if (ids.size) setPending((prev) => prev.filter((p) => !ids.has(p.clientMessageId)))
   }, [])
@@ -147,7 +143,10 @@ export function WhatsAppThread({ initial, onBack }: { initial: ThreadPage; onBac
         dirty.current = false
         let more = true
         while (more) {
-          const res = await whatsappMessageChangesFn({ data: { conversationId, after: changesCursor.current } })
+          const res = await whatsappMessageChangesFn({
+            data: { conversationId, after: changesCursor.current },
+            signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
+          })
           // Este feed NO trae la conversación: la trae el de la lista, que es el que disparó esto.
           applyMessages(res.items)
           inbox.setServerNow(res.serverNow)
@@ -160,10 +159,16 @@ export function WhatsAppThread({ initial, onBack }: { initial: ThreadPage; onBac
       const raw = cause instanceof Error ? cause.message : String(cause)
       if (parseWhatsAppInboxError(raw)?.code === 'INVALID_CURSOR') {
         // Cursor vencido: se rehace la primera página y se sigue desde ahí.
-        const page = await getWhatsAppThreadFn({ data: { conversationId } }).catch(() => null)
+        const page = await getWhatsAppThreadFn({
+          data: { conversationId },
+          signal: AbortSignal.timeout(SYNC_TIMEOUT_MS),
+        }).catch(() => null)
         if (page) {
           applyMessages(page.items)
           changesCursor.current = page.changesAfter
+          // El cursor hacia atrás venció con el otro; si ya se llegó al principio, queda así.
+          setOlderCursor((prev) => (prev ? page.nextCursor : prev))
+          setSyncError(null)
           inbox.upsert(page.conversation)
           return
         }
@@ -174,12 +179,33 @@ export function WhatsAppThread({ initial, onBack }: { initial: ThreadPage; onBac
     }
   }, [conversationId, applyMessages, inbox])
 
+  const syncRef = useRef(syncChanges)
+  syncRef.current = syncChanges
+
+  /**
+   * También al MONTAR, no sólo cuando cambia la señal. `initial` puede ser el
+   * caché del router (30 s fresco, 5 min guardado): volver a un hilo ya abierto
+   * lo montaba con los mensajes de la vez anterior, la señal de lo que llegó en
+   * el medio ya se había consumido, y el mensaje nuevo no aparecía hasta
+   * recargar la página. El cursor es el de ESA página, así que pedir desde ahí
+   * trae todo lo que falta.
+   */
   const signal = inbox.changeSignal[conversationId] ?? 0
-  const firstSignal = useRef(signal)
   useEffect(() => {
-    if (signal !== firstSignal.current) void syncChanges()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    void syncRef.current()
   }, [signal])
+
+  // Un sync que falló no puede esperar al próximo mensaje: se reintenta.
+  useEffect(() => {
+    if (!syncError) return
+    const t = window.setInterval(() => {
+      if (!document.hidden) void syncRef.current()
+    }, SYNC_RETRY_MS)
+    return () => window.clearInterval(t)
+  }, [syncError])
+
+  // La recarga de fondo del loader trae otra página: se mergea, sin mover el cursor.
+  useEffect(() => applyMessages(initial.items), [initial, applyMessages])
 
   // ── Scroll ──
   const scroller = useRef<HTMLDivElement>(null)
@@ -233,7 +259,10 @@ export function WhatsAppThread({ initial, onBack }: { initial: ThreadPage; onBac
     const t = window.setTimeout(() => {
       lastMarked.current = newestId
       markWhatsAppReadFn({ data: { conversationId, readUpToMessageId: newestId } })
-        .then((r) => inbox.upsert(r.conversation))
+        .then((r) => {
+          inbox.upsert(r.conversation)
+          inbox.refresh()
+        })
         .catch(() => {
           lastMarked.current = null // se reintenta en el próximo cambio
         })
@@ -266,16 +295,16 @@ export function WhatsAppThread({ initial, onBack }: { initial: ThreadPage; onBac
         // ya (el aviso se va, aparece «Devolver al bot»); el feed trae después la del backend.
         const current = inbox.get(conversationId) ?? conversation
         const taken = afterHumanReply(current)
-        if (taken !== current) inbox.upsert({ ...taken, updatedAt: serverNow })
+        // `updatedAt` queda como estaba: adelantarlo descartaría la versión del backend que viene en camino.
+        if (taken !== current) inbox.upsert(taken)
       } catch (cause) {
         const { kind, text: reason, detail } = classifySendError(cause instanceof Error ? cause.message : String(cause))
         if (detail?.replyState) {
           // El 422 trae el estado nuevo: el composer se traba sin esperar al sondeo.
           inbox.upsert({
-            ...conversation,
+            ...(inbox.get(conversationId) ?? conversation),
             replyState: detail.replyState,
             sessionWindowExpiresAt: detail.sessionWindowExpiresAt,
-            updatedAt: new Date(nowMs).toISOString(),
           })
         }
         setPending((prev) =>
@@ -289,7 +318,7 @@ export function WhatsAppThread({ initial, onBack }: { initial: ThreadPage; onBac
       }
       return true
     },
-    [conversationId, applyMessages, inbox, conversation, nowMs],
+    [conversationId, applyMessages, inbox, conversation],
   )
   const discard = (id: string) => setPending((prev) => prev.filter((p) => p.clientMessageId !== id))
 
@@ -443,7 +472,6 @@ function ReleaseToBotButton({ conversation }: { conversation: WhatsAppConversati
         ...(inbox.get(conversation.id) ?? conversation),
         handling: res.handling,
         handoffRequestedAt: res.handoffRequestedAt,
-        updatedAt: res.serverNow,
       })
       inbox.dropWaiting(conversation.id)
       setOpen(false)

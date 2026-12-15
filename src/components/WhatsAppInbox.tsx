@@ -1,22 +1,28 @@
 import { Link } from '@tanstack/react-router'
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { listWhatsAppConversationsFn, whatsappConversationChangesFn } from '~/fn/whatsapp-inbox'
+import { createPoller } from '~/lib/poller'
 import { cn } from '~/lib/utils'
 import {
   compareConversations,
   conversationTitle,
   effectiveReplyState,
+  FEED_SETTLE_RETRY_MS,
   formatListTime,
   formatPhone,
   handlingLabel,
   lastMessagePreview,
+  mergeConversations,
   parseWhatsAppInboxError,
   readableWhatsAppInboxError,
   REPLY_STATE_LABELS,
+  unreadAheadOfFeed,
+  unreadCounts,
   waitingFilterUnsupported,
   waitingSinceLabel,
   type ConversationPage,
   type WhatsAppConversation,
+  type WhatsAppLine,
 } from '~/lib/whatsapp-inbox'
 import { Button } from '~/components/ui/button'
 import { noteWhatsAppConversations, reportWhatsAppUnread } from '~/components/WhatsAppNotifier'
@@ -59,9 +65,9 @@ const POLL_MAX_BACKOFF_MS = 60_000
 // ── Sondeo ──────────────────────────────────────────────────────────────────
 
 /**
- * Corre `run` cada `intervalMs`, uno por vez. Se pausa con la pestaña oculta
- * y hace un tick apenas vuelve. Ante error, backoff 2× hasta 60 s. Fase 2: el
- * «timbre» SSE va a llamar al mismo `run` (vía `poke`).
+ * `createPoller` (`~/lib/poller`) atado a la pestaña: se pausa oculta y pide
+ * apenas vuelve a verse o a tener el foco, o vuelve la conexión. Devuelve
+ * `poke` para pedir ya. Fase 2: el «timbre» SSE va a llamar al mismo `poke`.
  */
 export function usePolling(
   run: (signal: AbortSignal) => Promise<void>,
@@ -71,49 +77,40 @@ export function usePolling(
 ) {
   const runRef = useRef(run)
   runRef.current = run
-  const pokeRef = useRef<() => void>(() => {})
+  const intervalRef = useRef(intervalMs)
+  intervalRef.current = intervalMs
+  const pokeRef = useRef<(delayMs?: number) => void>(() => {})
 
   useEffect(() => {
     if (!enabled) return
-    let stopped = false
-    let timer: number | undefined
-    let controller: AbortController | null = null
-    let failures = 0
-
-    const schedule = (ms: number) => {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(() => void loop(), ms)
+    const poller = createPoller({
+      run: (signal) => runRef.current(signal),
+      intervalMs: () => intervalRef.current,
+      isPaused: () => !whileHidden && document.hidden,
+      maxBackoffMs: POLL_MAX_BACKOFF_MS,
+    })
+    // Volver a la pestaña dispara `visibilitychange` Y `focus`: un solo pedido.
+    let lastWake = 0
+    const wake = () => {
+      if (document.hidden || Date.now() - lastWake < 1_000) return
+      lastWake = Date.now()
+      poller.poke()
     }
-    const loop = async () => {
-      if (stopped || (!whileHidden && document.hidden) || controller) return
-      controller = new AbortController()
-      try {
-        await runRef.current(controller.signal)
-        failures = 0
-      } catch {
-        failures++
-      } finally {
-        controller = null
-      }
-      if (!stopped) schedule(failures ? Math.min(intervalMs * 2 ** failures, POLL_MAX_BACKOFF_MS) : intervalMs)
-    }
-    const onVisibility = () => {
-      if (!document.hidden) schedule(0)
-    }
-
-    pokeRef.current = () => schedule(0)
-    document.addEventListener('visibilitychange', onVisibility)
-    schedule(intervalMs)
+    pokeRef.current = poller.poke
+    document.addEventListener('visibilitychange', wake)
+    window.addEventListener('focus', wake)
+    window.addEventListener('online', wake)
+    poller.start()
     return () => {
-      stopped = true
-      window.clearTimeout(timer)
-      controller?.abort()
-      document.removeEventListener('visibilitychange', onVisibility)
+      poller.stop()
+      document.removeEventListener('visibilitychange', wake)
+      window.removeEventListener('focus', wake)
+      window.removeEventListener('online', wake)
       pokeRef.current = () => {}
     }
-  }, [intervalMs, enabled, whileHidden])
+  }, [enabled, whileHidden])
 
-  return useCallback(() => pokeRef.current(), [])
+  return useCallback((delayMs?: number) => pokeRef.current(delayMs), [])
 }
 
 /** `Date.now()` corregido contra el `serverNow` del backend, refrescado cada 30 s. */
@@ -145,6 +142,8 @@ interface InboxContextValue {
   changeSignal: Record<string, number>
   setServerNow: (iso: string) => void
   clockOffsetMs: number
+  /** Pedir los cambios YA (después de marcar leído: los contadores son del backend). */
+  refresh: () => void
 }
 
 const InboxContext = createContext<InboxContextValue | null>(null)
@@ -165,6 +164,8 @@ export function WhatsAppInboxProvider({
   children: (state: {
     conversations: Array<WhatsAppConversation>
     unreadConversations: number
+    /** El contador de cada pestaña, también de lo que no se cargó. */
+    counts: Record<WhatsAppLine, number>
     error: string | null
     nextCursor: string | null
     loadMore: () => Promise<void>
@@ -174,7 +175,13 @@ export function WhatsAppInboxProvider({
   }) => ReactNode
 }) {
   const [byId, setById] = useState(() => new Map(initial.items.map((c) => [c.id, c])))
-  const [unreadConversations, setUnread] = useState(initial.unreadConversations)
+  const [unread, setUnread] = useState(() => ({
+    total: initial.unreadConversations,
+    byLine: initial.unreadConversationsByLine,
+    at: initial.serverNow,
+  }))
+  const unreadConversations = unread.total
+  const unreadRef = useRef(unread)
   const [nextCursor, setNextCursor] = useState(initial.nextCursor)
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -196,23 +203,47 @@ export function WhatsAppInboxProvider({
   // El puntito del menú y el sonido: la primera página sólo siembra lo visto.
   useEffect(() => {
     noteWhatsAppConversations(initial.items, { silent: true })
-  }, [initial])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   useEffect(() => reportWhatsAppUnread(unreadConversations), [unreadConversations])
   const openIdRef = useRef(openConversationId)
   openIdRef.current = openConversationId
+  const pokeRef = useRef<(delayMs?: number) => void>(() => {})
 
   const upsertMany = useCallback((rows: Array<WhatsAppConversation>) => {
-    if (rows.length === 0) return
-    setById((prev) => {
-      const next = new Map(prev)
-      for (const r of rows) {
-        const old = next.get(r.id)
-        // Entrega al-menos-una-vez: nunca pisar con algo MÁS VIEJO.
-        if (!old || old.updatedAt <= r.updatedAt) next.set(r.id, r)
-      }
+    if (rows.length > 0) setById((prev) => mergeConversations(prev, rows))
+  }, [])
+
+  /** Los contadores, salvo que la respuesta sea más vieja que la última aplicada. */
+  const applyUnread = useCallback(
+    (res: Pick<ConversationPage, 'unreadConversations' | 'unreadConversationsByLine' | 'serverNow'>) => {
+      if (res.serverNow < unreadRef.current.at) return
+      unreadRef.current = { total: res.unreadConversations, byLine: res.unreadConversationsByLine, at: res.serverNow }
+      setUnread(unreadRef.current)
+    },
+    [],
+  )
+
+  /** Le avisa al hilo abierto (si es una de éstas) que pida sus mensajes. */
+  const signalChanges = useCallback((ids: Array<string>) => {
+    if (ids.length === 0) return
+    setChangeSignal((prev) => {
+      const next = { ...prev }
+      for (const id of ids) next[id] = (next[id] ?? 0) + 1
       return next
     })
   }, [])
+
+  // El estado se siembra UNA vez: si el loader trae otra página (recarga de
+  // fondo, `router.invalidate`), se mergea. Sin esto se descartaba.
+  const seededFrom = useRef(initial)
+  useEffect(() => {
+    if (seededFrom.current === initial) return
+    seededFrom.current = initial
+    upsertMany(initial.items)
+    applyUnread(initial)
+    pokeRef.current()
+  }, [initial, upsertMany, applyUnread])
 
   const upsert = useCallback((c: WhatsAppConversation) => upsertMany([c]), [upsertMany])
 
@@ -255,16 +286,23 @@ export function WhatsAppInboxProvider({
     })
   }, [])
 
+  /**
+   * Cursor vencido (24 h): se rehace desde la primera página. Se MERGEA (lo ya
+   * cargado no desaparece) y se le avisa al hilo abierto, que no se enteraría:
+   * el feed de cambios de ese hueco ya no se puede pedir.
+   */
   const reloadFirstPage = useCallback(
     async (signal?: AbortSignal) => {
       const page = await listWhatsAppConversationsFn({ data: {}, signal })
-      setById(new Map(page.items.map((c) => [c.id, c])))
+      if (signal?.aborted) return
+      upsertMany(page.items)
       setNextCursor(page.nextCursor)
-      setUnread(page.unreadConversations)
+      applyUnread(page)
       cursorRef.current = page.changesAfter
       setServerNow(page.serverNow)
+      signalChanges([...new Set([...page.items.map((c) => c.id), ...(openIdRef.current ? [openIdRef.current] : [])])])
     },
-    [setServerNow],
+    [setServerNow, upsertMany, applyUnread, signalChanges],
   )
 
   const pollChanges = useCallback(
@@ -274,18 +312,17 @@ export function WhatsAppInboxProvider({
         let customersChanged = false
         while (more) {
           const res = await whatsappConversationChangesFn({ data: { after: cursorRef.current }, signal })
+          if (signal.aborted) return // venció o se desmontó: no mover el cursor con algo viejo.
           upsertMany(res.items)
           if (res.items.some((c) => c.line === 'customers')) customersChanged = true
-          setUnread(res.unreadConversations)
+          // El contador va 2 s adelante del feed: si subió sin traer la conversación, se vuelve a pedir ya.
+          if (!res.hasMore && unreadAheadOfFeed(unreadRef.current.total, res.unreadConversations, res.items)) {
+            pokeRef.current(FEED_SETTLE_RETRY_MS)
+          }
+          applyUnread(res)
           noteWhatsAppConversations(res.items, { openConversationId: openIdRef.current })
           setServerNow(res.serverNow)
-          if (res.items.length > 0) {
-            setChangeSignal((prev) => {
-              const next = { ...prev }
-              for (const c of res.items) next[c.id] = (next[c.id] ?? 0) + 1
-              return next
-            })
-          }
+          signalChanges(res.items.map((c) => c.id))
           cursorRef.current = res.nextAfter
           more = res.hasMore
         }
@@ -302,10 +339,12 @@ export function WhatsAppInboxProvider({
         throw cause
       }
     },
-    [upsertMany, setServerNow, reloadFirstPage, refreshWaiting],
+    [upsertMany, applyUnread, signalChanges, setServerNow, reloadFirstPage, refreshWaiting],
   )
 
-  usePolling(pollChanges, openConversationId ? POLL_THREAD_OPEN_MS : POLL_IDLE_MS)
+  const poke = usePolling(pollChanges, openConversationId ? POLL_THREAD_OPEN_MS : POLL_IDLE_MS)
+  pokeRef.current = poke
+  const refresh = useCallback(() => poke(), [poke])
 
   const loadMore = useCallback(async () => {
     if (!nextCursor || loadingMore) return
@@ -315,14 +354,18 @@ export function WhatsAppInboxProvider({
       upsertMany(page.items)
       setNextCursor(page.nextCursor)
     } catch (cause) {
-      setError(readableWhatsAppInboxError(cause instanceof Error ? cause.message : String(cause)))
+      const raw = cause instanceof Error ? cause.message : String(cause)
+      // El cursor de página también vence: se rehace desde la primera y se vuelve a ofrecer «Cargar más».
+      if (parseWhatsAppInboxError(raw)?.code === 'INVALID_CURSOR') await reloadFirstPage().catch(() => {})
+      else setError(readableWhatsAppInboxError(raw))
     } finally {
       setLoadingMore(false)
     }
-  }, [nextCursor, loadingMore, upsertMany])
+  }, [nextCursor, loadingMore, upsertMany, reloadFirstPage])
 
   const nowMs = useServerClock(clockOffsetMs)
   const conversations = useMemo(() => [...byId.values()].sort(compareConversations), [byId])
+  const counts = useMemo(() => unreadCounts(conversations, unread.byLine), [conversations, unread.byLine])
 
   const ctx = useMemo<InboxContextValue>(
     () => ({
@@ -333,15 +376,16 @@ export function WhatsAppInboxProvider({
       changeSignal,
       setServerNow,
       clockOffsetMs,
+      refresh,
     }),
     // `byId` en las deps: `get` lee el ref, pero los consumidores tienen que re-renderizar.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [byId, upsert, waiting, dropWaiting, changeSignal, setServerNow, clockOffsetMs],
+    [byId, upsert, waiting, dropWaiting, changeSignal, setServerNow, clockOffsetMs, refresh],
   )
 
   return (
     <InboxContext.Provider value={ctx}>
-      {children({ conversations, unreadConversations, error, nextCursor, loadMore, loadingMore, nowMs, waiting })}
+      {children({ conversations, unreadConversations, counts, error, nextCursor, loadMore, loadingMore, nowMs, waiting })}
     </InboxContext.Provider>
   )
 }
@@ -382,6 +426,22 @@ export function HandlingBadge({
   )
 }
 
+/**
+ * El contador del backend va adelante de la lista 2 s (feed) y mientras viaja
+ * la marca de leído: el aviso de «sin cargar» sólo sale si la diferencia dura.
+ */
+const HIDDEN_UNREAD_AFTER_MS = 5_000
+
+function useLasting(active: boolean, ms: number) {
+  const [lasting, setLasting] = useState(false)
+  useEffect(() => {
+    if (!active) return setLasting(false)
+    const t = window.setTimeout(() => setLasting(true), ms)
+    return () => window.clearTimeout(t)
+  }, [active, ms])
+  return active && lasting
+}
+
 const REPLY_DOT: Record<string, string> = {
   open: 'bg-status-green',
   window_closed: 'bg-muted-foreground/40',
@@ -398,6 +458,7 @@ export function ConversationList({
   onLoadMore,
   onSelect,
   emptyText = 'Todavía no hay conversaciones de WhatsApp.',
+  hiddenUnread = 0,
 }: {
   conversations: Array<WhatsAppConversation>
   activeId: string | undefined
@@ -411,11 +472,11 @@ export function ConversationList({
    */
   onSelect?: (conversationId: string) => void
   emptyText?: string
+  /** No leídas de esta pestaña que están en páginas sin cargar: se avisa arriba. */
+  hiddenUnread?: number
 }) {
   const { waiting } = useInbox()
-  if (conversations.length === 0) {
-    return <p className="p-4 text-sm text-muted-foreground">{emptyText}</p>
-  }
+  const showHidden = useLasting(hiddenUnread > 0, HIDDEN_UNREAD_AFTER_MS)
   const rowClass = (id: string) =>
     cn(
       'flex w-full gap-3 px-4 py-3 text-left hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring',
@@ -423,6 +484,20 @@ export function ConversationList({
     )
   return (
     <div>
+      {showHidden ? (
+        <p className="border-b border-border bg-status-yellow-bg px-4 py-2 text-xs text-status-yellow">
+          {hiddenUnread === 1 ? 'Hay 1 conversación sin leer' : `Hay ${hiddenUnread} conversaciones sin leer`} más abajo, todavía sin
+          cargar.{' '}
+          <button type="button" onClick={onLoadMore} disabled={loadingMore} className="font-medium underline">
+            {loadingMore ? 'Cargando…' : 'Cargar más'}
+          </button>
+        </p>
+      ) : null}
+      {conversations.length === 0 ? (
+        <p className="p-4 text-sm text-muted-foreground">
+          {nextCursor ? 'Ninguna entre las conversaciones cargadas. Puede haber más abajo.' : emptyText}
+        </p>
+      ) : null}
       <ul className="divide-y divide-border">
         {conversations.map((c) => {
           const state = effectiveReplyState(c, nowMs)
