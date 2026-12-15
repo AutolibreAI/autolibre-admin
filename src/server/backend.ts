@@ -19,6 +19,16 @@ import {
 } from '~/lib/quote-user-flow'
 import { NOTIFICATION_RULE_ERROR } from '~/lib/notification-rules'
 import {
+  BROADCAST_NOT_QUEUED,
+  BROADCAST_REJECTED,
+  BROADCAST_STATUS_BAD_RESPONSE,
+  BROADCAST_STATUS_NOT_FOUND,
+  BROADCAST_STATUS_UNAVAILABLE,
+  broadcastStatusSchema,
+  classifyBroadcastResponse,
+  type BroadcastStatus,
+} from '~/lib/notifications'
+import {
   QUOTE_PLATE_ERROR,
   QUOTE_PLATE_TIMEOUT_MS,
   quotePlateResultSchema,
@@ -35,19 +45,23 @@ import {
 } from '~/lib/partner-dispatch'
 import {
   WHATSAPP_INBOX_BAD_RESPONSE,
+  attachmentAssignmentResultSchema,
   conversationChangesSchema,
   conversationPageSchema,
   messageChangesSchema,
   partnerConversationsSchema,
+  quoteRequestCandidatesSchema,
   readResultSchema,
   releaseToBotResultSchema,
   sendResultSchema,
   threadPageSchema,
   whatsappInboxErrorMessage,
+  type AttachmentAssignmentResult,
   type ConversationChanges,
   type ConversationPage,
   type MessageChanges,
   type PartnerConversations,
+  type QuoteRequestCandidates,
   type ReadResult,
   type ReleaseToBotResult,
   type SendResult,
@@ -184,6 +198,15 @@ interface BackendErrorBody {
   /** `details` de un 422 de la bandeja de WhatsApp: el estado actualizado de la conversación. */
   sessionWindowExpiresAt?: unknown
   replyState?: unknown
+  /**
+   * `details` de los 422 de la asignación de adjuntos (AUT-170): `reason` de
+   * `ATTACHMENT_NOT_ASSIGNABLE` y `limit` de `PROBLEM_PHOTOS_LIMIT_REACHED`.
+   * El filtro del backend los esparce top-level; el contrato los escribe como
+   * `details.reason`, así que se acepta también anidado.
+   */
+  reason?: unknown
+  limit?: unknown
+  details?: { reason?: unknown; limit?: unknown }
   /** `details` del `VALIDATION_ERROR` de la corrección de servicios: los que no están en el catálogo activo. */
   serviceSlugs?: unknown
 }
@@ -199,6 +222,9 @@ interface BackendErrorBody {
  * status: sin él, "algo falló" no distingue "el manual ya existe" de "el
  * backend está caído".
  */
+const firstString = (...xs: unknown[]) => (xs.find((x) => typeof x === 'string') as string | undefined) ?? null
+const firstNumber = (...xs: unknown[]) => (xs.find((x) => typeof x === 'number') as number | undefined) ?? null
+
 async function backendError(
   response: Response,
   what: string,
@@ -277,6 +303,8 @@ async function backendError(
         message: message ?? `${what} falló sin explicación`,
         sessionWindowExpiresAt: typeof body?.sessionWindowExpiresAt === 'string' ? body.sessionWindowExpiresAt : null,
         replyState: typeof body?.replyState === 'string' ? body.replyState : null,
+        reason: firstString(body?.reason, body?.details?.reason),
+        limit: firstNumber(body?.limit, body?.details?.limit),
       }),
     )
   }
@@ -677,46 +705,56 @@ export async function adminFileSignedUrl(fileId: string): Promise<{ url: string;
 // ── Notificaciones ad-hoc ────────────────────────────────────────────────────
 
 /**
- * Dar de alta una notificación push para una lista de usuarios elegidos a mano.
+ * Dar de alta una campaña de notificaciones push para una lista de usuarios.
  *
  * ── Por qué HTTP y no un stored procedure de `ops` ──────────────────────────
  *
  * El grep al backend da POSITIVO: `POST /notifications/broadcast` existe, bajo
- * `AdminGuard`, en `notifications/notification/presentation`. Con eso ya
- * alcanza (`ops-write-actions.md`: el SP se gana sólo donde el backend no tiene
+ * `AdminGuard` (desde el envío asincrónico, en
+ * `notifications/broadcast/presentation`). Con eso ya alcanza
+ * (`ops-write-actions.md`: el SP se gana sólo donde el backend no tiene
  * camino). Pero además un `INSERT INTO notifications` desde el panel estaría
  * MAL, no sólo de más:
  *
- *  - **Se saltearía las preferencias.** `CreateNotificationsHandler` filtra a
- *    quien silenció `announcement` en push antes de insertar. Un SP tendría que
- *    reimplementar `findSilenced()`, y el día que el backend cambie esa regla
- *    el panel le mandaría push a quien pidió que no.
+ *  - **Se saltearía las preferencias.** El backend descarta a quien silenció
+ *    `announcement` en push antes de insertar. Un SP tendría que reimplementar
+ *    esa regla, y el día que el backend la cambie el panel le mandaría push a
+ *    quien pidió que no.
  *  - **Se saltearía `Notification.create()`**, que deriva `type` de
  *    `source_type` (`broadcast → announcement`) y trimea título y cuerpo. Una
  *    fila escrita a mano puede ser incoherente de una forma que el cron de
  *    entrega no espera.
  *
- * ── El contrato, y las tres cosas que muerden ───────────────────────────────
+ * ── El contrato (envío asincrónico, rama `feat/notifications-async-broadcast`
+ *    del backend, 2026-12) ──────────────────────────────────────────────────
  *
- *  - **`broadcastId` es la clave de idempotencia y la genera el CLIENTE.** Cada
- *    fila queda con `source_type = 'broadcast'`, `source_id = broadcastId`, y
- *    `idx_notifications_adhoc_source_unique (user_id, source_type, source_id)`
- *    + `ON CONFLICT DO NOTHING` hacen que reenviar el mismo id no duplique. Por
- *    eso NO se genera acá: un id nuevo por request convertiría cada reintento en
- *    un push repetido. Lo genera `BroadcastComposer`, una vez por campaña.
- *  - **Un userId inexistente tira el lote ENTERO con 400** (FK `23503` →
- *    `VALIDATION_ERROR`). Es un solo INSERT: o entran todos los permitidos, o
- *    ninguno. El panel elige los ids de su propio SELECT, así que en la práctica
- *    significa "alguien se borró entre que lo elegiste y apretaste Enviar".
- *  - **Devuelve 204 SIN cuerpo.** No dice cuántas filas creó — los silenciados y
- *    los ya existentes quedan afuera sin error. La cuenta real se lee después de
- *    Postgres por `source_id` (`broadcastResult` en `notifications.repo.ts`).
- *    Leer un JSON de un 204 tira, y ese throw se leería como "no se mandó".
+ *  - **202 SIN cuerpo.** El POST sólo guarda la campaña (`pending`) y la encola
+ *    en BullMQ; un job crea las notificaciones en lotes de 500. Que el POST
+ *    salga bien NO dice que haya filas todavía: el progreso se lee con
+ *    `getBroadcastStatus` (más abajo). Leer un JSON del 202 tira, y ese throw se
+ *    leería como "no se mandó".
+ *  - **`broadcastId` es la clave de idempotencia y la genera el CLIENTE.**
+ *    Reenviar el mismo id devuelve 202 y no duplica: la primera versión gana
+ *    (título, cuerpo y destinatarios), y una campaña todavía abierta se vuelve a
+ *    encolar. Una CERRADA (`completed`/`failed`) no hace nada. Por eso NO se
+ *    genera acá: un id nuevo por request convertiría cada reintento en un push
+ *    repetido. Lo genera `BroadcastComposer`, una vez por campaña.
+ *  - **400 es SÓLO validación** (más de 10.000 ids, uno que no es uuid, lista
+ *    vacía, texto demasiado largo) y no crea nada. Un userId inexistente YA NO
+ *    tira el lote: se saltea al procesar y cae en `skippedCount`.
+ *  - **5xx = la campaña pudo quedar guardada sin encolarse** (Redis caído). El
+ *    arreglo es reenviar EL MISMO POST, que la vuelve a encolar. Por eso tiene
+ *    sentinela propia (`BROADCAST_NOT_QUEUED`) en vez del `BACKEND_ERROR`
+ *    genérico: lo que el operador necesita leer es "reintentá sin cambiar nada".
  *
- * `scheduledAt` se omite cuando no viene: omitido es "ahora", o sea el próximo
- * tick de `notification-delivery.cron` (hasta un minuto). El actor es el token
- * — el backend no guarda quién mandó la campaña, y el panel no lo inventa por
- * payload.
+ * Mientras ese backend no esté desplegado, el de producción contesta 204 (el
+ * alta sincrónica de antes) y su 400 incluye "un destinatario no existe" y "más
+ * de 500". `classifyBroadcastResponse` acepta cualquier 2xx para que el panel
+ * no se rompa en el medio del cambio.
+ *
+ * `scheduledAt` se omite cuando no viene: omitido es "ahora". El actor es el
+ * token — el backend no guarda quién mandó la campaña, y el panel no lo inventa
+ * por payload.
  */
 export async function broadcastNotification(input: {
   broadcastId: string
@@ -743,14 +781,78 @@ export async function broadcastNotification(input: {
     signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
   })
 
-  if (response.status === 400) {
-    // Se separa del `BACKEND_ERROR` genérico porque acá el 400 casi siempre
-    // quiere decir una cosa concreta que el texto crudo del backend no dice.
-    const error = await backendError(response, 'El alta de la notificación')
-    throw new Error(`BROADCAST_REJECTED:${error.message.split(':').slice(2).join(':')}`)
+  const outcome = classifyBroadcastResponse(response.status)
+  if (outcome === 'accepted') return
+
+  const error = await backendError(response, 'El alta de la notificación')
+  // `BACKEND_ERROR:<status>:<mensaje>` → el mensaje, que puede traer `:`.
+  const detail = error.message.split(':').slice(2).join(':')
+
+  if (outcome === 'rejected') throw new Error(`${BROADCAST_REJECTED}:${detail}`)
+  if (outcome === 'not_queued') throw new Error(`${BROADCAST_NOT_QUEUED}:${response.status}:${detail}`)
+  throw error
+}
+
+/**
+ * El progreso de una campaña: `GET /notifications/broadcast/:broadcastId`
+ * (`AdminGuard`), del backend asincrónico.
+ *
+ * Reemplaza a la cuenta que se leía de Postgres por `source_id` después del 204
+ * viejo: con el envío asincrónico, justo después del 202 todavía no hay filas,
+ * y contar `notifications` diría "0 creadas" de una campaña que está andando.
+ * El backend sí sabe en qué está (`pending` / `processing` / `completed` /
+ * `failed`) y cuántos creó y salteó.
+ *
+ * El 404 tiene dos lecturas, y se separan como en `quoteLocation`:
+ *  - «Cannot GET …» → la ruta no existe: el backend desplegado todavía es el
+ *    sincrónico (`BROADCAST_STATUS_UNAVAILABLE`).
+ *  - cualquier otro → el backend no conoce ese id (`BROADCAST_STATUS_NOT_FOUND`).
+ *    No debería pasar después de un 202: la campaña se guarda ANTES de encolar.
+ *
+ * `cache: 'no-store'` porque se consulta en un loop y cada respuesta tiene que
+ * ser la de ese momento.
+ */
+export async function getBroadcastStatus(
+  broadcastId: string,
+  opts: { signal?: AbortSignal } = {},
+): Promise<BroadcastStatus> {
+  const token = await bearerToken()
+
+  const base = baseUrl()
+  const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
+  let response: Response
+  try {
+    response = await fetch(`${base}/notifications/broadcast/${broadcastId}`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${token}` },
+      cache: 'no-store',
+      signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+    })
+  } catch (cause) {
+    if (cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError')) throw cause
+    throw new Error(`BACKEND_UNREACHABLE:${base}`)
   }
 
-  if (!response.ok) throw await backendError(response, 'El alta de la notificación')
+  if (response.status === 404) {
+    const error = await backendError(response, 'El estado del envío')
+    const message = error.message.split(':').slice(2).join(':')
+    throw new Error(/^Cannot GET\b/.test(message) ? BROADCAST_STATUS_UNAVAILABLE : BROADCAST_STATUS_NOT_FOUND)
+  }
+
+  if (!response.ok) throw await backendError(response, 'El estado del envío')
+
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    throw new Error(BROADCAST_STATUS_BAD_RESPONSE)
+  }
+
+  const parsed = broadcastStatusSchema.safeParse(body)
+  if (!parsed.success || parsed.data.broadcastId !== broadcastId) {
+    throw new Error(BROADCAST_STATUS_BAD_RESPONSE)
+  }
+  return parsed.data
 }
 
 // ── Documentos de conocimiento (RAG) ─────────────────────────────────────────
@@ -1309,7 +1411,7 @@ export async function listQuoteRequestOutreach(
  */
 async function whatsappFetch(
   path: string,
-  init: { method: 'GET' | 'POST' | 'PUT'; body?: unknown; signal?: AbortSignal },
+  init: { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown; signal?: AbortSignal },
   what: string,
 ): Promise<{ status: number; body: unknown }> {
   const token = await bearerToken()
@@ -1464,6 +1566,49 @@ export async function releaseWhatsAppConversationToBot(input: { conversationId: 
     'Devolver al bot',
   )
   return parseOrThrow(releaseToBotResultSchema, body)
+}
+
+// ── Adjuntos → pedidos (AUT-170, contrato §4–§6) ──
+
+/** §4 · Pedidos del mismo teléfono (últimos 10 dígitos), cerrados incluidos. 404 = conversación desconocida o línea partners. */
+export async function listWhatsAppConversationQuoteRequests(
+  input: { conversationId: string },
+  opts: { signal?: AbortSignal } = {},
+): Promise<QuoteRequestCandidates> {
+  const { body } = await whatsappFetch(
+    `/admin/whatsapp/conversations/${input.conversationId}/quote-requests`,
+    { method: 'GET', signal: opts.signal },
+    'Los pedidos de la conversación',
+  )
+  return parseOrThrow(quoteRequestCandidatesSchema, body)
+}
+
+/** §5 · Idempotente: 200 también si ya estaba vinculado. 422 con `reason` o `limit`. */
+export async function assignWhatsAppAttachment(input: {
+  conversationId: string
+  attachmentId: string
+  quoteRequestId: string
+}): Promise<AttachmentAssignmentResult> {
+  const { body } = await whatsappFetch(
+    `/admin/whatsapp/conversations/${input.conversationId}/attachments/${input.attachmentId}/assignments`,
+    { method: 'POST', body: { quoteRequestId: input.quoteRequestId } },
+    'La asignación del adjunto',
+  )
+  return parseOrThrow(attachmentAssignmentResultSchema, body)
+}
+
+/** §6 · Idempotente: no vinculado → el mismo 200. */
+export async function unassignWhatsAppAttachment(input: {
+  conversationId: string
+  attachmentId: string
+  quoteRequestId: string
+}): Promise<AttachmentAssignmentResult> {
+  const { body } = await whatsappFetch(
+    `/admin/whatsapp/conversations/${input.conversationId}/attachments/${input.attachmentId}/assignments/${input.quoteRequestId}`,
+    { method: 'DELETE' },
+    'La desasignación del adjunto',
+  )
+  return parseOrThrow(attachmentAssignmentResultSchema, body)
 }
 
 // ── Corregir la ubicación de un pedido (2026-11-09) ─────────────────────────

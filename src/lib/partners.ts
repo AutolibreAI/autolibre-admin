@@ -329,6 +329,8 @@ export interface PartnerOption {
    * (`QUOTE_PROPOSAL_PARTNER_WITHOUT_WHATSAPP`), y acá sólo se ve si falta.
    */
   hasWhatsapp: boolean
+  /** Despachado en el pedido que se está mirando: va primero al cargar una propuesta. */
+  dispatched?: boolean
 }
 
 export interface PartnerCandidate {
@@ -349,6 +351,8 @@ export interface PartnerCandidate {
   matchedCategories: Array<{ slug: string; name: string }>
   /** Los `services` de los rubros pedidos que el partner cubre, no todo su catálogo. */
   matchedServices: Array<{ slug: string; name: string }>
+  /** Tipos de vehículo de su solicitud de alta (crudos). `[]` = sin dato. → `~/lib/vehicle-body` */
+  vehicleTypes: Array<string>
   /**
    * `null` = no sabemos dónde está el partner (sin coordenadas cargadas) O no
    * sabemos dónde está el pedido — NUNCA "está lejos". Ausencia de evidencia

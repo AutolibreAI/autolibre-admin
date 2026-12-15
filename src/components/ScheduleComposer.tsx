@@ -9,6 +9,7 @@ import {
   type ScheduleFormValues,
 } from '~/components/ScheduleForm'
 import { TargetActionField } from '~/components/TargetActionField'
+import { ScheduleOverlapCheck } from '~/components/ScheduleOverlapCheck'
 import { Button } from '~/components/ui/button'
 import { setNotificationTargetFn } from '~/fn/notification-targets'
 import type { EffectAction } from '~/lib/notification-effect'
@@ -119,6 +120,7 @@ export function ScheduleComposer() {
               <>
                 <ScheduleForm values={values} onChange={setValues} disabled={busy} />
                 <TargetActionField id="schedule-target" value={target} onChange={setTarget} disabled={busy} />
+                <ScheduleOverlapCheck values={values} />
               </>
             )}
 

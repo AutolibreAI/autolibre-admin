@@ -55,6 +55,7 @@ export const AUDIENCE_FIELD_KEYS = [
   'scansTotal',
   'chats',
   'maintenanceUpcoming',
+  'maintenanceDone',
   // Documentos cargados
   'insurances',
   'inspections',
@@ -155,6 +156,12 @@ export const AUDIENCE_FIELDS: Record<AudienceFieldKey, AudienceFieldDef> = {
     group: 'Uso de la app',
     kind: 'count',
     hint: 'Ocurrencias sin fecha de realizado y no archivadas.',
+  },
+  maintenanceDone: {
+    label: 'Mantenimientos realizados',
+    group: 'Uso de la app',
+    kind: 'count',
+    hint: 'Ocurrencias no archivadas con fecha de realizado (las que la persona marcó como hechas). En los envíos programados necesita la migración 050.',
   },
 
   insurances: {
@@ -483,7 +490,7 @@ export function describeAudience(conditions: ReadonlyArray<AudienceCondition>): 
  *
  * `matched` es el total REAL de la condición; `recipients` viene cortado al tope
  * del backend. Los dos números están porque son distintos y la diferencia
- * importa: mandarle a 500 de 1300 sin decirlo es la peor versión de esta
+ * importa: mandarle a 10.000 de 13.000 sin decirlo es la peor versión de esta
  * pantalla.
  */
 export interface AudiencePreview {
@@ -498,9 +505,13 @@ export interface AudiencePreview {
 
 /**
  * Tope de la resolución. Es el MISMO número que `BROADCAST_MAX_RECIPIENTS`: no
- * tiene sentido traer 900 destinatarios que el backend va a rechazar en un solo
- * lote. Vive acá y no importado de `~/lib/notifications` para que este módulo no
+ * tiene sentido traer más destinatarios de los que el backend acepta en un
+ * envío. Vive acá y no importado de `~/lib/notifications` para que este módulo no
  * dependa del de notificaciones — una audiencia es sobre usuarios, no sobre
  * notificaciones.
+ *
+ * Era 500 hasta que el backend hizo asincrónico el envío (2026-12). Con 10.000
+ * la respuesta de la vista previa pesa ~1–1.5 MB (id, email y nombre por fila):
+ * entra en los 4.5 MB de Vercel, y la UI nunca pinta la lista entera.
  */
-export const AUDIENCE_RECIPIENT_LIMIT = 500
+export const AUDIENCE_RECIPIENT_LIMIT = 10_000

@@ -2,8 +2,8 @@
 
 Alcance: `src/lib/notifications.ts`, `src/server/notifications.repo.ts`,
 `src/fn/notifications.ts`, `src/routes/_authed/notificaciones.index.tsx`,
-`src/components/BroadcastComposer.tsx`, `broadcastNotification` en
-`src/server/backend.ts`, y el link en el bloque `Notifications` de
+`src/components/BroadcastComposer.tsx`, `broadcastNotification` y
+`getBroadcastStatus` en `src/server/backend.ts`, y el link en el bloque `Notifications` de
 `src/routes/_authed/usuarios.$userId.tsx`.
 
 Desde el 2026-09-16 suma dos capacidades, cada una con su sección al final de
@@ -168,12 +168,21 @@ o le manda un push a quien quiera.
 mano. **No escribe Postgres**: llama a `POST /notifications/broadcast` del
 backend hex (`AdminGuard`) con el token de Clerk del admin, desde
 `broadcastNotification` en `backend.ts`. `notifications.repo.ts` sigue siendo de
-solo lectura; lo que suma es el buscador de destinatarios y la lectura de vuelta.
+solo lectura; lo que suma es el buscador de destinatarios. El progreso de un envío
+ya no se lee de Postgres: lo informa el backend (`getBroadcastStatus`, más abajo).
+
+> **Desde 2026-12-08 el envío es asincrónico** (rama
+> `feat/notifications-async-broadcast` del backend, e2e en verde, **sin desplegar**
+> al escribir esto). El POST guarda la campaña y la encola en BullMQ; un job crea
+> las notificaciones en lotes de 500. Hasta el deploy, producción sigue con el
+> contrato viejo (204, tope 500, 400 por usuario inexistente) y el panel lo tolera:
+> acepta cualquier 2xx y, si el GET de progreso da 404 «Cannot GET», lo dice en vez
+> de mostrar un número.
 
 **Por qué no un SP de `ops`**: el grep al backend da positivo, y con eso alcanza
 (`ops-write-actions.md`). Pero además un `INSERT` estaría mal: se saltearía el
-filtro de preferencias (`CreateNotificationsHandler` descarta a quien silenció
-`announcement` en push) y `Notification.create()`, que deriva `type` de
+filtro de preferencias (el backend descarta a quien silenció `announcement` en
+push) y `Notification.create()`, que deriva `type` de
 `source_type` (`broadcast → announcement`) y trimea título y cuerpo.
 
 Las trampas, todas verificadas contra el código del backend:
@@ -185,17 +194,32 @@ Las trampas, todas verificadas contra el código del backend:
   y lo conserva tras un error, un cierre del panel o un doble click; lo regenera
   sólo después de un envío exitoso. Un timeout puede haber creado las filas:
   reintentar con el mismo id es lo que evita el push doble.
-- **Mismo id + texto editado no hace nada** para quien ya tenía su fila. Si el
-  intento fallido llegó al backend, esas personas se quedan con el texto viejo.
-  La UI lo avisa después de un intento.
-- **Un userId inexistente tira el lote ENTERO con 400** (FK `23503` →
-  `VALIDATION_ERROR`; es un solo INSERT). El picker elige de nuestro SELECT, así
-  que significa "se borró entre que lo elegiste y enviaste". Se traduce en
-  `readableBroadcastError` (sentinela `BROADCAST_REJECTED:`).
-- **204 sin cuerpo: el backend no dice cuántas creó.** Menos filas que
-  elegidos es normal (silenciados, o ya existentes). La cuenta se lee de vuelta
-  por `source_id` en `broadcastResult`, con el MISMO `DERIVED_STATE` que el
-  listado.
+- **Mismo id + texto editado no hace nada**: con el backend asincrónico la
+  primera versión de la campaña gana (título, cuerpo y destinatarios). Reenviar
+  una campaña abierta la vuelve a encolar; una cerrada (`completed`/`failed`) no
+  hace nada. La UI lo avisa después de un intento.
+- **202 sin cuerpo = en cola, no "creadas".** El progreso se consulta con
+  `GET /notifications/broadcast/:id` (`getBroadcastStatus` → server fn
+  `getBroadcastProgress`): `pending` → `processing` → `completed` | `failed`, con
+  `requestedCount` (distintos), `createdCount` y `skippedCount`. `SentResult` lo
+  sondea cada 2 s el primer minuto y cada 10 s hasta los 5 (los reintentos de la
+  cola son 5 con backoff desde 10 s); después ofrece «Consultar de nuevo». Las
+  reglas del sondeo son puras y están testeadas (`broadcastPollDelay`,
+  `tests/broadcast-status.test.ts`). Contar `notifications` por `source_id`
+  justo después del 202 diría "0 creadas" de una campaña que está andando.
+- **`skippedCount` junta tres cosas que el backend no distingue**: usuario que
+  ya no existe, quien silenció `announcement`, y quien ya tenía la fila. La UI
+  dice las tres, sin adivinar. Un userId inexistente YA NO tira el lote.
+- **400 es sólo validación** (más de 10.000, un id que no es uuid, lista vacía,
+  texto largo): sentinela `BROADCAST_REJECTED:`. **5xx** (Redis caído) puede dejar
+  la campaña guardada sin encolar: sentinela `BROADCAST_NOT_QUEUED:`, y el
+  arreglo es reenviar el MISMO envío. Las dos las traduce `readableBroadcastError`.
+- **`completed` es creación, no entrega.** El cron de entrega manda ~500 push por
+  minuto: 2.000 tardan ~4 minutos en salir aunque el estado ya esté cerrado. La
+  UI lo dice cuando son más de 500.
+- **`failed` es terminal**: lo creado queda creado; reenviar el mismo id no hace
+  nada y uno nuevo le repite el push a quienes ya lo tienen. La UI lo muestra
+  como error y manda al detalle del envío.
 - **Sin token no es error**: la fila se crea y queda `sin_token`, reintentando
   para siempre. Por eso el buscador trae `pushTokens` y el chip lo pinta ámbar
   AL ELEGIR, no después.
@@ -204,9 +228,11 @@ Las trampas, todas verificadas contra el código del backend:
 - `scheduledAt` sale de un `datetime-local` (hora local del navegador) pasado a
   UTC con `toISOString()`. El schema exige futuro: el backend acepta uno pasado y
   lo manda ya, que casi siempre es un error de zona horaria sin vuelta atrás.
-- Los topes (500 destinatarios, título 100, mensaje 500) espejan el DTO del
-  backend. El de 500 no se configura del otro lado: el alta es un INSERT
-  sincrónico.
+- Los topes (10.000 destinatarios, mensaje 500) espejan el DTO del backend; el
+  título (25) es nuestro. El de destinatarios era 500 mientras el alta fue un
+  INSERT sincrónico. 10.000 uuids son ~390 KB de payload, lejos de los 4.5 MB de
+  Vercel. Con listas de miles el compositor pinta a lo sumo 200 chips
+  (`CHIP_EXPANDED_MAX`) y dice cuántos faltan.
 
 ## Las escrituras que se descartaron
 
@@ -332,10 +358,11 @@ Por lo mismo, cargar una condición **reemplaza** la lista en vez de sumarse:
 sumar dos condiciones sería un `OR` encubierto, que es justo lo que el armador no
 ofrece.
 
-### El corte de 500 tiene que ser ESTABLE
+### El corte en el tope tiene que ser ESTABLE
 
-`matched` (el total real) y `recipients` (los que entran en un envío) son dos
-números distintos y los dos se muestran: mandarle a 500 de 1300 sin decirlo es la
+`AUDIENCE_RECIPIENT_LIMIT` es el mismo tope que el envío: 10.000 desde el envío
+asincrónico (era 500). `matched` (el total real) y `recipients` (los que entran en un envío) son dos
+números distintos y los dos se muestran: mandarle a 10.000 de 13.000 sin decirlo es la
 peor versión de esta pantalla. El orden es `created_at, id` —los más viejos
 primero— y eso es parte del contrato: si el corte no fuera determinista,
 previsualizar dos veces armaría dos grupos distintos y el segundo envío le
@@ -620,6 +647,27 @@ backend; `public.notifications`, también.
   UTC y la regla tiene que activarse ANTES de la ocurrencia.
 - `now()` es inyectable: `ops._enqueue_due_notifications_at(p_now)`. Suite en la
   réplica: `node tmp/run-034.mjs` con `PGLITE_DIR`.
+
+## Push en lote (055) y tope semanal + tokens muertos (056) — desde el 2026-12-14
+
+- **Lote personalizado sin back** (`~/lib/notification-batch`, `notificaciones.csv.tsx`, Sin Fotomultas):
+  `ops.enqueue_notification_batch` inserta UNA fila por persona, con su título y cuerpo, en
+  `public.notification_dispatch_requests` con un `batch_id` propio (`ops.notification_batch`). Relevado contra
+  el backend: `batch_id` no tiene FK y el cron `admin-dispatch` procesa CUALQUIER fila `pending` (crea la
+  notificación con `source_type = 'broadcast'`, `source_id = batch_id`). Idempotente por `(batch_id, user_id)`;
+  sin token no se encola (`outcome = 'no_token'`). Objetivo por `ops.set_notification_target('envio', …)` (040).
+- **Tope semanal global** (`ops.notification_settings.weekly_cap`, default 3, configurable en Calendario): el
+  motor (056 reemplaza `_enqueue_due_notifications_at`, misma firma) no le encola a quien ya tiene ≥ tope en los
+  7 días anteriores al tick (`ops.weekly_notification_count`: `notifications` de cualquier origen + cola
+  `pending` de esos 7 días). Los salteados quedan en `ops.notification_cap_skip` y la corrida en
+  `capped_count`; si son todos, `skip_reason = 'weekly_cap'`. Los recordatorios de vencimiento del backend
+  cuentan pero no se frenan. La suite de la 034 sube el tope a 21 si la 056 está (prueba el motor, no el tope).
+- **Dispositivo vivo**: «Requiere dispositivo» pasa a `ops.user_has_live_device` = tiene token y su último
+  intento no falló por «not registered» después del último `updated_at` de sus tokens.
+  `listDeadTokenUsers` (`notification-cap.repo.ts`) es la MISMA regla en TS para poder bajar la lista sin la
+  056: se tocan juntas. El campo de audiencia «Dispositivos registrados» (033) sigue contando tokens: no se tocó.
+- Calendario suma «Lo que salió de verdad» (30 días, `buildSentHistory`, semanas lunes a domingo) y los
+  salteados por el tope. La proyección NO aplica el tope.
 
 ## Cómo verificar un cambio acá
 

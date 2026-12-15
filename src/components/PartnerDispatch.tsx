@@ -1,10 +1,13 @@
-import { createContext, useContext, useReducer, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { Link, useRouter } from '@tanstack/react-router'
 import { MapPin, MessageCircle, RefreshCw, Search, Send, Undo2, X } from 'lucide-react'
 import { Badge } from '~/components/ui/badge'
 import { isRemoteModality, partnerWhatsAppUrl } from '~/lib/partners'
 import { quotePublicCode } from '~/lib/quote-requests'
 import { approvePartnerDispatchFn } from '~/fn/partner-dispatch'
+import { getWhatsAppConversationsByPartnerFn } from '~/fn/whatsapp-inbox'
+import { repliedSince } from '~/lib/partner-outreach-chat'
+import { VehicleTypeLine } from '~/components/VehicleTypeLine'
 import {
   MAX_DISPATCH_SLOTS,
   READINESS_REASON_HINTS,
@@ -18,11 +21,11 @@ import {
   messageDirectionLabel,
   messageKindLabel,
   outreachStatusLabel,
-  outreachStatusTone,
   piiKindLabel,
   readablePartnerDispatchError,
   readinessReasonLabel,
   readinessStatusLabel,
+  resolvedDistanceKm,
   type DispatchCandidate,
   type DispatchDraft,
   type DispatchPartnerFacts,
@@ -30,8 +33,18 @@ import {
   type OutreachRow,
   type OutreachTone,
   type PartnerDispatchResult,
+  DISPATCHED_STATES,
+  DISPATCHED_STATE_LABELS,
+  DISPATCHED_STATE_TONES,
+  OUTREACH_DECLINE_AVAILABLE,
+  OUTREACH_DECLINE_REASONS,
+  OUTREACH_DECLINE_REASON_LABELS,
+  dispatchedState,
+  sortDispatched,
+  type DispatchedState,
+  type OutreachDeclineReason,
 } from '~/lib/partner-dispatch'
-import { isDirectedQuote, requestedPartnerNames, type QuoteRequestDetail } from '~/lib/quote-requests'
+import { isDirectedQuote, quoteMapLocation, requestedPartnerNames, type QuoteRequestDetail } from '~/lib/quote-requests'
 import { Button } from '~/components/ui/button'
 import { Card, CardContent } from '~/components/ui/card'
 import { Checkbox } from '~/components/ui/checkbox'
@@ -80,9 +93,15 @@ import { cn } from '~/lib/utils'
  * lista se lea como «Talleres candidatos». Contexto y no prop: lo leen las filas
  * de las dos listas sin pasar por `DraftSection`. `null` = no se pudo leer.
  */
-const FactsContext = createContext<{ facts: DispatchPartnerFactsResult | null; publicNumber: number }>({
+const FactsContext = createContext<{
+  facts: DispatchPartnerFactsResult | null
+  publicNumber: number
+  /** El punto del pedido (`quoteMapLocation`), para el km de cada taller. */
+  pedidoPoint: { lat: number; lng: number } | null
+}>({
   facts: null,
   publicNumber: 0,
+  pedidoPoint: null,
 })
 
 export function PartnerDispatch({
@@ -91,14 +110,18 @@ export function PartnerDispatch({
   data,
   facts,
   detail,
+  proposalPartnerIds,
 }: {
   quoteRequestId: string
   publicNumber: number
   data: PartnerDispatchResult
   facts: DispatchPartnerFactsResult | null
-  /** Sólo para saber si es un pedido dirigido: cambia la pista de `missing_location`. */
-  detail: Pick<QuoteRequestDetail, 'requestedPartners'>
+  /** Si es un pedido dirigido (cambia la pista de `missing_location`) y su punto, para el km. */
+  detail: Pick<QuoteRequestDetail, 'requestedPartners' | 'locationLatitude' | 'locationLongitude' | 'geocode'>
+  /** Partners con una propuesta ACTIVA cargada en este pedido: su fila dice «Propuesta cargada». */
+  proposalPartnerIds?: ReadonlyArray<string>
 }) {
+  const proposalIds = new Set((proposalPartnerIds ?? []).map((id) => id.toLowerCase()))
   const directedTo = isDirectedQuote(detail) ? requestedPartnerNames(detail) : null
   const router = useRouter()
   const [refreshing, setRefreshing] = useState(false)
@@ -121,7 +144,7 @@ export function PartnerDispatch({
   }
 
   return (
-    <FactsContext.Provider value={{ facts, publicNumber }}>
+    <FactsContext.Provider value={{ facts, publicNumber, pedidoPoint: quoteMapLocation(detail) }}>
     <Card className="mb-4">
       <CardContent className="space-y-4 pt-6">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -168,19 +191,22 @@ export function PartnerDispatch({
 
             <section className="space-y-2 border-t border-border pt-4">
               <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-                Seguimiento{data.outreach.ok && data.outreach.data.length > 0 ? ` (${formatInt(data.outreach.data.length)})` : ''}
+                Talleres despachados{data.outreach.ok && data.outreach.data.length > 0 ? ` (${formatInt(data.outreach.data.length)})` : ''}
               </h3>
               {data.outreach.ok ? (
                 data.outreach.data.length === 0 ? (
                   <p className="text-sm text-muted-foreground">Todavía no se despachó este pedido.</p>
                 ) : (
-                  <ul className="space-y-2">
-                    {data.outreach.data.map((row) => (
-                      <li key={row.id}>
-                        <OutreachBlock row={row} />
-                      </li>
-                    ))}
-                  </ul>
+                  <>
+                    <DispatchedSummary rows={data.outreach.data} proposalIds={proposalIds} />
+                    <ul className="space-y-2">
+                      {sortDispatched(data.outreach.data, proposalIds).map((row) => (
+                        <li key={row.id}>
+                          <OutreachBlock row={row} state={dispatchedState(row, proposalIds)} />
+                        </li>
+                      ))}
+                    </ul>
+                  </>
                 )
               ) : (
                 <ErrorBlock error={data.outreach.error} what="el seguimiento" />
@@ -291,7 +317,10 @@ function DraftSection({
 
   // Sugeridos primero, después los otros: es también el orden de `partnerIds`.
   const selectable = [...draft.candidates, ...draft.otherPartners]
-  const rows = dispatchRows(draft, { query, discarded })
+  const { facts: ctxFacts, pedidoPoint } = useContext(FactsContext)
+  const distanceOf = (c: DispatchCandidate) =>
+    resolvedDistanceKm(c, ctxFacts?.byPartner[c.partnerId]?.location, pedidoPoint)
+  const rows = dispatchRows(draft, { query, discarded, distanceOf })
   const searching = query.trim() !== ''
 
   const selectionKey = [...selected].sort().join(',')
@@ -517,13 +546,16 @@ function DraftSection({
       </section>
 
       {draft.otherPartners.length > 0 ? (
-        <section className="space-y-2">
-          <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+        // Plegado por default (2026-12-09): son todos los demás activos y alargaban la ficha.
+        // Buscando por nombre se abre solo, para que el resultado se vea.
+        <details className="space-y-2" open={searching || undefined}>
+          <summary className="cursor-pointer select-none text-xs font-medium uppercase tracking-wider text-muted-foreground hover:text-foreground">
             Otros talleres ({formatInt(rows.others.length)})
-          </h3>
+          </summary>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Activos, fuera de los 5 km, sin el rubro pedido o sin ubicación, del más cercano al más lejano. Se pueden
-            elegir igual que los sugeridos.
+            Activos, fuera de los 5 km, sin el rubro pedido o sin ubicación, ordenados como en «Derivar a un taller»: del
+            más cercano al más lejano, los sin ubicación al final. Los rubros son los del pedido (los corregidos a mano, si
+            los hay). Se pueden elegir igual que los sugeridos.
           </p>
           {rows.others.length === 0 ? (
             <p className="text-sm text-muted-foreground">
@@ -545,7 +577,7 @@ function DraftSection({
               ))}
             </ul>
           )}
-        </section>
+        </details>
       ) : null}
 
       {searching && rows.excludedMatches.length > 0 ? (
@@ -656,8 +688,11 @@ function CandidateRow({
   /** Esconderlo de la lista (del cliente, sin motivo). `null` = no se ofrece. */
   onDiscard: (() => void) | null
 }) {
-  const { facts, publicNumber } = useContext(FactsContext)
+  const { facts, publicNumber, pedidoPoint } = useContext(FactsContext)
   const f = facts?.byPartner[c.partnerId] ?? null
+  // El km del backend o, si no lo manda, Haversine con las coordenadas del taller.
+  const km = resolvedDistanceKm(c, f?.location, pedidoPoint)
+  const covers = c.coveredRubros.length > 0
   const remote = f ? isRemoteModality(f.modality) : false
   const whatsAppUrl = f?.whatsapp ? partnerWhatsAppUrl(f.whatsapp, c.name, quotePublicCode(publicNumber)) : null
 
@@ -713,6 +748,11 @@ function CandidateRow({
           ) : (
             <div className="text-xs text-status-yellow">No cubre ningún rubro pedido</div>
           )}
+          <VehicleTypeLine
+            declared={f ? f.vehicleTypes : null}
+            requestVehicle={facts?.requestVehicle ?? null}
+            known={f !== null}
+          />
           <PlanLine facts={f} />
         </div>
 
@@ -720,11 +760,24 @@ function CandidateRow({
           <span
             className={cn(
               'inline-flex items-center gap-1 text-xs tabular-nums',
-              c.distanceKm === null || c.distanceKm === undefined ? 'text-muted-foreground' : 'text-foreground',
+              typeof km === 'number' ? 'text-foreground' : 'text-muted-foreground',
             )}
           >
             <MapPin className="size-3" aria-hidden />
-            {formatDispatchDistance(c)}
+            {formatDispatchDistance({ distanceKm: km, distanceBucket: c.distanceBucket })}
+          </span>
+          {/* La marca de rubro, a la altura del km: se lee de una pasada al recorrer la lista. */}
+          <span
+            className={cn(
+              'rounded-full border px-1.5 text-[11px] leading-4',
+              covers
+                ? c.coversAllRubros
+                  ? 'border-brand/30 bg-brand-soft text-brand'
+                  : 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow'
+                : 'border-status-red/30 bg-status-red-bg text-status-red',
+            )}
+          >
+            {covers ? (c.coversAllRubros ? 'Cubre el rubro' : 'Cubre en parte') : 'No cubre el rubro'}
           </span>
           <div className="flex items-center gap-1">
             {whatsAppUrl ? (
@@ -785,7 +838,114 @@ const TONE_CLASSES: Record<OutreachTone, string> = {
   neutral: 'border-border bg-secondary text-muted-foreground',
 }
 
-function OutreachBlock({ row }: { row: OutreachRow }) {
+/**
+ * «Respondió / sin respuesta»: hubo un mensaje ENTRANTE de ese número después
+ * del envío del template. Primero mira los mensajes que ya trae el seguimiento
+ * (el «Sí»/«No» del botón); si no alcanza, el `lastInboundAt` de la
+ * conversación de la bandeja (una respuesta de texto libre). El hilo es por
+ * número, no por pedido: con otro pedido abierto puede ser de ése.
+ */
+function ReplyIndicator({ row }: { row: OutreachRow }) {
+  const since = row.templateSentAt
+  const fromMessages = since ? row.messages.some((m) => m.direction === 'inbound' && Date.parse(m.at) >= Date.parse(since)) : false
+  const [fromInbox, setFromInbox] = useState<boolean | null>(null)
+  useEffect(() => {
+    if (!since || fromMessages || row.respondedAt) return
+    let alive = true
+    getWhatsAppConversationsByPartnerFn({ data: { partnerId: row.partnerId } })
+      .then((r) => {
+        if (alive) setFromInbox(r.items.some((c) => repliedSince(c.lastInboundAt, since) === true))
+      })
+      .catch(() => {
+        if (alive) setFromInbox(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [since, fromMessages, row.respondedAt, row.partnerId])
+  if (!since) return null
+  const replied = fromMessages || row.respondedAt !== null || fromInbox === true
+  if (!replied && fromInbox === null) return null
+  return (
+    <span
+      className={cn(
+        'rounded-full border px-2 py-0.5 text-[11px] font-medium',
+        replied ? TONE_CLASSES.success : TONE_CLASSES.neutral,
+      )}
+    >
+      {replied ? 'respondió' : 'sin respuesta'}
+    </span>
+  )
+}
+
+function DispatchedSummary({ rows, proposalIds }: { rows: Array<OutreachRow>; proposalIds: ReadonlySet<string> }) {
+  const counts = new Map<DispatchedState, number>()
+  for (const r of rows) {
+    const st = dispatchedState(r, proposalIds)
+    counts.set(st, (counts.get(st) ?? 0) + 1)
+  }
+  return (
+    <p className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+      {DISPATCHED_STATES.filter((st) => counts.has(st)).map((st) => (
+        <span key={st}>
+          {DISPATCHED_STATE_LABELS[st]}:{' '}
+          <span className="font-medium tabular-nums text-foreground">{formatInt(counts.get(st) ?? 0)}</span>
+        </span>
+      ))}
+    </p>
+  )
+}
+
+/**
+ * «No lo toma»: el taller respondió (incluso «Sí, me interesa») y después no lo
+ * hace. Hoy el backend no tiene cómo pasar el contacto a `declined` desde el
+ * admin, así que el botón está DESHABILITADO con el motivo en el tooltip.
+ * Cuando exista el endpoint, `OUTREACH_DECLINE_AVAILABLE` pasa a `true` y se
+ * cablea el POST con el motivo. → `docs/pedido-backend-outreach-declined.md`
+ */
+function DeclineButton({ row }: { row: OutreachRow }) {
+  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState<OutreachDeclineReason | ''>('')
+  if (row.status === 'declined' || row.status === 'cancelled') return null
+  const disabledReason =
+    'Todavía no se puede guardar: el backend no tiene un endpoint para marcar que el taller no lo toma (docs/pedido-backend-outreach-declined.md).'
+  if (!OUTREACH_DECLINE_AVAILABLE) {
+    return (
+      <span title={disabledReason} className="inline-flex">
+        <Button type="button" size="sm" variant="outline" disabled className="h-6 px-2 text-xs">
+          No lo toma
+        </Button>
+        <span className="sr-only">{disabledReason}</span>
+      </span>
+    )
+  }
+  return open ? (
+    <span className="inline-flex items-center gap-1.5">
+      <select
+        aria-label="Motivo (opcional)"
+        value={reason}
+        onChange={(e) => setReason(e.currentTarget.value as OutreachDeclineReason | '')}
+        className="h-6 rounded-md border border-border bg-card px-1 text-xs"
+      >
+        <option value="">Sin motivo</option>
+        {OUTREACH_DECLINE_REASONS.map((r) => (
+          <option key={r} value={r}>
+            {OUTREACH_DECLINE_REASON_LABELS[r]}
+          </option>
+        ))}
+      </select>
+      <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-xs" onClick={() => setOpen(false)}>
+        Cancelar
+      </Button>
+    </span>
+  ) : (
+    <Button type="button" size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={() => setOpen(true)}>
+      No lo toma
+    </Button>
+  )
+}
+
+function OutreachBlock({ row, state }: { row: OutreachRow; state: DispatchedState }) {
   const stamps: Array<[string, string | null]> = [
     ['aprobado', row.approvedAt],
     ['enviado', row.templateSentAt],
@@ -798,12 +958,10 @@ function OutreachBlock({ row }: { row: OutreachRow }) {
         <span className={cn('text-sm font-medium', row.partnerName ? undefined : 'text-muted-foreground')}>
           {row.partnerName ?? 'Taller borrado'}
         </span>
-        <span
-          className={cn(
-            'rounded-full border px-2 py-0.5 text-[11px] font-medium',
-            TONE_CLASSES[outreachStatusTone(row.status)],
-          )}
-        >
+        <span className={cn('rounded-full border px-2 py-0.5 text-[11px] font-medium', TONE_CLASSES[DISPATCHED_STATE_TONES[state]])}>
+          {DISPATCHED_STATE_LABELS[state]}
+        </span>
+        <span className="text-[11px] text-muted-foreground" title="Estado del contacto en el backend (partner_outreach)">
           {outreachStatusLabel(row.status)}
         </span>
         {row.deliveryStatus ? (
@@ -812,6 +970,8 @@ function OutreachBlock({ row }: { row: OutreachRow }) {
         {row.failureReason ? (
           <span className="text-xs text-status-red">{failureReasonLabel(row.failureReason)}</span>
         ) : null}
+        <ReplyIndicator row={row} />
+        <DeclineButton row={row} />
         {row.whatsappConversationId ? (
           // Al hilo por el UUID de la conversación: el número NUNCA va a la URL.
           <Link

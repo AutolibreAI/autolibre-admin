@@ -210,6 +210,7 @@ export function PartnerCombobox({
                 >
                   <span className="truncate">{p.name}</span>
                   <span className="shrink-0 text-muted-foreground">
+                    {p.dispatched ? <span className="font-medium text-brand">despachado · </span> : null}
                     {p.tier === 'founding' ? 'Aliado · ' : ''}
                     {p.coverageZone || 'sin zona'}
                   </span>

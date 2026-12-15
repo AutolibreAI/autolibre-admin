@@ -243,3 +243,31 @@ test('schema del cobro: cobrado exige fecha y medio; anulado, motivo', () => {
     true,
   )
 })
+
+test('taller de cabecera: sin fee y no consume el primer trabajo gratis', async () => {
+  const F = await import('../src/lib/partner-fees.ts')
+  const C = await import('../src/lib/partner-fees-config.ts')
+  const job = (id, day, over = {}) => ({
+    quoteRequestId: id, publicNumber: 1, createdAt: `${day}T00:00:00Z`, jobDay: day, jobDaySource: 'created_at',
+    outcome: 'hired', userOutcome: null, outcomeNote: null, closedReason: null, internalNotes: null, vehicleLabel: null,
+    services: [], selectedPartnerId: 'P', selectedPartnerName: 'Taller', attribution: null, proposals: [], charge: null, ...over,
+  })
+  const partners = new Map([['P', { id: 'P', name: 'Taller', whatsapp: null, tier: null, sourcer: null }]])
+  const out = F.classifyFeeJobs(
+    [job('a', '2026-12-01', { referralPartnerIds: ['p'] }), job('b', '2026-12-02'), job('c', '2026-12-03')],
+    partners,
+    C.PARTNER_FEE_CONFIG,
+    null,
+  )
+  assert.equal(out.filter((j) => j.exclusion === 'cabecera').length, 1)
+  assert.equal(out.filter((j) => j.exclusion === 'primer_trabajo').length, 1)
+  assert.equal(out.filter((j) => j.exclusion === null).length, 1)
+})
+
+test('paquete por defecto: 3 trabajos, ARS 50.000, 90 días', async () => {
+  const C = await import('../src/lib/partner-fees-config.ts')
+  assert.equal(C.PARTNER_FEE_CONFIG.PAQUETE_TRABAJOS, 3)
+  assert.equal(C.PARTNER_FEE_CONFIG.PAQUETE_PRECIO_REFERENCIA, 50000)
+  assert.equal(C.PARTNER_FEE_CONFIG.PAQUETE_VIGENCIA_DIAS, 90)
+  assert.equal(C.PARTNER_FEE_CONFIG.FEE_POR_TRABAJO, 20000)
+})

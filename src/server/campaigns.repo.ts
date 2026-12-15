@@ -8,6 +8,8 @@ import { CAMPAIGN_OUTCOMES, outcomeExistsSql } from '~/lib/campaigns'
 import { EFFECT_WINDOWS } from '~/lib/notification-effect'
 import type { OutcomeSource } from '~/lib/campaigns'
 import type { EffectAction, EffectBaseline, EffectWindowKey, NotificationEffect } from '~/lib/notification-effect'
+import { effectFromEvents } from '~/lib/notification-effect'
+import { finesClaimEvents, readPosthogApiConfig } from './posthog-events'
 import type {
   CampaignDetail,
   CampaignListItem,
@@ -341,7 +343,7 @@ const documentSource = (table: string): ReadonlyArray<OutcomeSource> =>
   outcomeSources('document').filter((s) => s.table === table)
 
 const EFFECT_SOURCES: Record<
-  Exclude<EffectAction, 'quote_request' | 'proposal_selected'>,
+  Exclude<EffectAction, 'quote_request' | 'proposal_selected' | 'fines_claim'>,
   ReadonlyArray<OutcomeSource>
 > = {
   // Los MISMOS predicados que `/notificaciones/envios/:id`: si "cargó un
@@ -356,6 +358,17 @@ const EFFECT_SOURCES: Record<
   chat: outcomeSources('chat'),
   maintenance: outcomeSources('maintenance'),
   push_token: outcomeSources('pushToken'),
+  // Cambio de kilometraje que hace la persona (`vehicle_audit_logs`, una fila
+  // por CAMBIO, no en el alta; el backend lo escribe desde el 13/09/2026).
+  // `vehicle_audit_logs` no tiene `user_id`: la "tabla" es el join a `vehicles`.
+  odometer: [
+    {
+      table: `(select a.changed_at, v.user_id from vehicle_audit_logs a join vehicles v on v.id = a.vehicle_id
+                where a.field::text = 'odometer')`,
+      userColumn: 'user_id',
+      tsColumn: 'changed_at',
+    },
+  ],
 }
 
 /** `select <ts> as ts from <tabla> t where t.<user> = r.user_id …`, una rama por fuente. */
@@ -427,6 +440,8 @@ export async function notificationEffect(
         where: `t.selected_at is not null and ${notDuplicatePredicate('t.')}`,
       },
     ]
+  } else if (action === 'fines_claim') {
+    return finesClaimEffect(broadcastId)
   } else {
     sources = EFFECT_SOURCES[action]
   }
@@ -518,4 +533,45 @@ function emptyEffect(available: boolean): NotificationEffect {
     channels: [],
     available,
   }
+}
+
+/**
+ * «Tocar Reclamar multas» (2026-12-09): los eventos están en PostHog, no en
+ * Postgres. Se traen los destinatarios del envío por SQL, sus eventos por la
+ * API de PostHog (`~/server/posthog-events`) y se calcula igual que el SQL de
+ * arriba (`effectFromEvents`). Sin configuración de PostHog: no disponible, con
+ * el motivo a la vista.
+ */
+async function finesClaimEffect(broadcastId: string): Promise<NotificationEffect> {
+  const config = readPosthogApiConfig()
+  if (!config) {
+    return {
+      ...emptyEffect(false),
+      unavailableReason: 'Falta el dato: configurar POSTHOG_PERSONAL_API_KEY y POSTHOG_PROJECT_ID en el servidor.',
+    }
+  }
+  const recipients = await sql<{ user_id: string; channel: string | null; ref: Date | string; user_created_at: Date | string }>(
+    `select n.user_id, n.channel::text as channel, coalesce(n.sent_at, n.scheduled_at) as ref, u.created_at as user_created_at
+       from notifications n join users u on u.id = n.user_id
+      where n.source_type = 'broadcast' and n.source_id = $1`,
+    [broadcastId],
+  )
+  if (recipients.length === 0) return emptyEffect(true)
+  const iso = (v: Date | string) => (v instanceof Date ? v.toISOString() : new Date(v).toISOString())
+  const rs = recipients.map((r) => ({ userId: r.user_id, channel: r.channel, ref: iso(r.ref), userCreatedAt: iso(r.user_created_at) }))
+  // Desde lo más viejo que hace falta: cualquier evento anterior al envío
+  // descarta a la persona del denominador; con un año alcanza.
+  const since = new Date(Math.min(...rs.map((r) => Date.parse(r.ref))) - 365 * 86_400_000)
+  let events: Array<{ userId: string; ts: string }>
+  try {
+    events = await finesClaimEvents(config, rs.map((r) => r.userId), since)
+  } catch (cause) {
+    return {
+      ...emptyEffect(false),
+      unavailableReason: `PostHog no respondió (${cause instanceof Error ? cause.message : String(cause)}).`,
+    }
+  }
+  const byUser = new Map<string, Array<string>>()
+  for (const e of events) byUser.set(e.userId, [...(byUser.get(e.userId) ?? []), e.ts])
+  return effectFromEvents(rs, byUser)
 }

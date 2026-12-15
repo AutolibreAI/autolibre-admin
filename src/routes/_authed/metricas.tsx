@@ -25,6 +25,7 @@ export const Route = createFileRoute('/_authed/metricas')({
 
 const TABS: ReadonlyArray<{ to: string; label: string; exact?: boolean }> = [
   { to: '/metricas', label: 'Resumen', exact: true },
+  { to: '/metricas/cobro', label: 'Cobro por auto' },
   { to: '/metricas/uso', label: POSTHOG_DASHBOARDS.uso.label },
   { to: '/metricas/activacion', label: POSTHOG_DASHBOARDS.activacion.label },
   { to: '/metricas/pedidos', label: POSTHOG_DASHBOARDS.pedidos.label },

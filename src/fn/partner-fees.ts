@@ -2,6 +2,7 @@ import { createServerFn } from '@tanstack/react-start'
 import {
   attributePartnerFeeSchema,
   classifyFeeJobs,
+  packageUsage,
   setPartnerFeeStatusSchema,
   type FeeJobFacts,
   type FeePartnerFacts,
@@ -12,9 +13,8 @@ import {
   allocateJobToPackage,
   attributePartnerFee,
   createPartnerPackage,
-  listFeeJobFacts,
   listFeePartnerFacts,
-  listPackagesData,
+  loadFeeFacts,
   reopenJobPackageAllocation,
   setPartnerFeeStatus,
   setPartnerPackagePrice,
@@ -59,19 +59,8 @@ export type PartnerFeesData =
       today: string
     }
 
-async function loadFacts() {
-  const [jobs, packages] = await Promise.all([listFeeJobFacts(), listPackagesData()])
-  if (!jobs) return null
-  const ids = new Set<string>()
-  for (const j of jobs) {
-    if (j.selectedPartnerId) ids.add(j.selectedPartnerId)
-    if (j.attribution) ids.add(j.attribution.partnerId)
-    if (j.charge) ids.add(j.charge.partnerId)
-  }
-  for (const p of packages?.packages ?? []) ids.add(p.partnerId)
-  const partners = await listFeePartnerFacts([...ids])
-  return { jobs, partners, packages }
-}
+/** Los hechos de Liquidaciones y Paquetes: compartidos con «Métricas › Cobro por auto» (`loadFeeFacts`). */
+const loadFacts = loadFeeFacts
 
 /** La regla aplicada con los datos de AHORA (antes de cualquier escritura). */
 async function classifiedNow() {
@@ -222,23 +211,7 @@ export const getPackagesViewFn = createServerFn({ method: 'GET' })
     if (!facts?.packages) return { available: false }
     const partners = new Map(facts.partners.map((p) => [p.id, p]))
     const jobs = classifyFeeJobs(facts.jobs, partners, PARTNER_FEE_CONFIG, facts.packages)
-    const usage = new Map<string, { persisted: number; provisional: number }>()
-    for (const j of jobs) {
-      if (!j.packageAllocation) continue
-      const u = usage.get(j.packageAllocation.packageId) ?? { persisted: 0, provisional: 0 }
-      if (j.packageAllocation.persisted) u.persisted += 1
-      else u.provisional += 1
-      usage.set(j.packageAllocation.packageId, u)
-    }
-    // Una imputación guardada de un trabajo que ya no es liquidable sigue
-    // ocupando saldo (no se deshizo): se cuenta igual.
-    const counted = new Set(jobs.filter((j) => j.packageAllocation?.persisted).map((j) => j.quoteRequestId))
-    for (const a of facts.packages.allocations) {
-      if (a.undoneAt !== null || counted.has(a.quoteRequestId)) continue
-      const u = usage.get(a.packageId) ?? { persisted: 0, provisional: 0 }
-      u.persisted += 1
-      usage.set(a.packageId, u)
-    }
+    const usage = packageUsage(jobs, facts.packages)
     const pkgs = data?.partnerId
       ? { ...facts.packages, packages: facts.packages.packages.filter((p) => p.partnerId === data.partnerId) }
       : facts.packages

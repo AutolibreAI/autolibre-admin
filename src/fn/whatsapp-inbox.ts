@@ -1,6 +1,9 @@
 import { createServerFn } from '@tanstack/react-start'
 import {
+  assignAttachmentInputSchema,
+  attachmentUrlInputSchema,
   conversationChangesInputSchema,
+  conversationQuoteRequestsInputSchema,
   listConversationsInputSchema,
   markReadInputSchema,
   messageChangesInputSchema,
@@ -8,28 +11,39 @@ import {
   releaseToBotInputSchema,
   sendMessageInputSchema,
   threadInputSchema,
+  unassignAttachmentInputSchema,
+  type AttachmentAssignmentResult,
+  type AttachmentSignedUrl,
   type ConversationChanges,
   type ConversationPage,
   type MessageChanges,
   type PartnerConversations,
+  type QuoteRequestCandidates,
   type ReadResult,
   type ReleaseToBotResult,
   type SendResult,
   type ThreadPage,
 } from '~/lib/whatsapp-inbox'
 import {
+  adminFileSignedUrl,
+  assignWhatsAppAttachment,
   getWhatsAppConversationsByPartner,
   getWhatsAppThread,
+  listWhatsAppConversationQuoteRequests,
   listWhatsAppConversations,
   markWhatsAppConversationRead,
   releaseWhatsAppConversationToBot,
   sendWhatsAppMessage,
+  unassignWhatsAppAttachment,
   whatsappConversationChanges,
   whatsappMessageChanges,
 } from '~/server/backend'
 import { requestSignal } from '~/server/request'
 import {
+  mockAssignAttachment,
+  mockAttachmentUrl,
   mockConversationChanges,
+  mockConversationQuoteRequests,
   mockConversationsByPartner,
   mockListConversations,
   mockMarkRead,
@@ -37,6 +51,7 @@ import {
   mockReleaseToBot,
   mockSendMessage,
   mockThread,
+  mockUnassignAttachment,
 } from '~/mocks/whatsapp-inbox'
 import { adminMiddleware } from './middleware'
 
@@ -124,4 +139,49 @@ export const releaseWhatsAppToBotFn = createServerFn({ method: 'POST' })
   .validator(releaseToBotInputSchema)
   .handler(async ({ data }): Promise<ReleaseToBotResult> =>
     useMock() ? mockReleaseToBot(data) : releaseWhatsAppConversationToBot(data),
+  )
+
+/**
+ * La URL firmada de un adjunto del hilo (AUT-170, contrato §3): `GET
+ * /admin/files/:fileId/url`, firma de ~15 min. El componente la pide al
+ * montarse y la vuelve a pedir al vencer o si el `<img>` falla.
+ *
+ * A diferencia de `getQuoteRequestPhotoUrlsFn`, recibe el `fileId` y no lo
+ * deriva de la base: el adjunto no tiene tabla del lado del panel (vive en el
+ * backend) y el endpoint del backend ya exige `AdminGuard`, así que firmar un
+ * id cualquiera no le da a un admin nada que su token no le dé.
+ */
+export const getWhatsAppAttachmentUrlFn = createServerFn({ method: 'POST' })
+  .middleware([adminMiddleware])
+  .validator(attachmentUrlInputSchema)
+  .handler(async ({ data }): Promise<AttachmentSignedUrl> =>
+    useMock() ? mockAttachmentUrl(data) : adminFileSignedUrl(data.fileId),
+  )
+
+/**
+ * Los pedidos a los que se puede asignar un adjunto (AUT-170, contrato §4).
+ * La UI sólo lo llama para un adjunto con `assignable: true`, así que contra un
+ * backend sin el endpoint nunca se dispara.
+ */
+export const listWhatsAppConversationQuoteRequestsFn = createServerFn({ method: 'GET' })
+  .middleware([adminMiddleware])
+  .validator(conversationQuoteRequestsInputSchema)
+  .handler(async ({ data }): Promise<QuoteRequestCandidates> =>
+    useMock() ? mockConversationQuoteRequests(data) : listWhatsAppConversationQuoteRequests(data, { signal: requestSignal() }),
+  )
+
+/** §5 · Vincula la foto al pedido como foto del problema. Idempotente. */
+export const assignWhatsAppAttachmentFn = createServerFn({ method: 'POST' })
+  .middleware([adminMiddleware])
+  .validator(assignAttachmentInputSchema)
+  .handler(async ({ data }): Promise<AttachmentAssignmentResult> =>
+    useMock() ? mockAssignAttachment(data) : assignWhatsAppAttachment(data),
+  )
+
+/** §6 · Desvincula. Idempotente (el server function es POST; al backend va DELETE). */
+export const unassignWhatsAppAttachmentFn = createServerFn({ method: 'POST' })
+  .middleware([adminMiddleware])
+  .validator(unassignAttachmentInputSchema)
+  .handler(async ({ data }): Promise<AttachmentAssignmentResult> =>
+    useMock() ? mockUnassignAttachment(data) : unassignWhatsAppAttachment(data),
   )

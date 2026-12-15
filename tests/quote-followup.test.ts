@@ -61,3 +61,25 @@ test('enviado: todos los pedidos; pedido nuevo si falta uno', () => {
   const [d] = F.buildFollowupContacts([order(1, { sentAt: '2026-11-20T10:00:00Z' })], '2026-11-25')
   assert.equal(d!.sent, true)
 })
+
+test('progreso: personas escritas y las que ya salieron de la lista', () => {
+  const s = F.followupWrittenStats(['11 2512-0472', '+54 9 11 2512-0472', '011 4444-5555', ''], [{ key: '5491125120472' }])
+  assert.equal(s.written, 2)
+  assert.equal(s.resolved, 1)
+})
+
+// ── Contacto directo (2026-12-14) ───────────────────────────────────────────
+
+test('contacto directo: entra a los 3 días y el envío vale por hito', () => {
+  const dc = { contactedOn: '2026-12-01', partners: [{ id: 'p1', name: 'Cajas Norte' }] }
+  const o = order(9, { fecha: '2026-12-01', tel: '1177778888', directContact: dc, sentAt: '2026-12-04T15:00:00.000Z' })
+  assert.equal(F.buildFollowupContacts([o], '2026-12-02').length, 0)
+  const d3 = F.buildFollowupContacts([o], '2026-12-05')
+  assert.equal(d3.length, 1)
+  assert.equal(d3[0]!.sent, true)
+  assert.equal(d3[0]!.group, 'prop')
+  assert.match(d3[0]!.msg, /contacto de Cajas Norte/)
+  const d7 = F.buildFollowupContacts([o], '2026-12-08')
+  assert.equal(d7[0]!.sent, false)
+  assert.equal(d7[0]!.pedidos[0]!.directMilestone, 7)
+})

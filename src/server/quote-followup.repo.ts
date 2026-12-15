@@ -5,6 +5,7 @@ import { INTERNAL_PREDICATE } from './ops.repo'
 import { vehicleTextSource } from './quote-requests.repo'
 import { availablePieces } from './quote-resolution.repo'
 import { FOLLOWUP_SINCE, type FollowupOrder } from '~/lib/quote-followup'
+import { readDirectContacts } from './quote-direct-contact.repo'
 
 /**
  * Seguimiento de pedidos — lectura (el SQL del prototipo, con los guards del
@@ -114,9 +115,12 @@ export async function listFollowupOrders(): Promise<{ rows: Array<FollowupOrder>
       limit 2000`,
     [FOLLOWUP_SINCE],
   )
+  // Contacto directo (054): el seguimiento cuenta desde el día del contacto.
+  const direct = await readDirectContacts(rows.map((r) => r.id))
   return {
     sendsAvailable: sends,
     rows: rows.map((r) => ({
+      directContact: direct.get(r.id) ?? null,
       id: r.id,
       n: Number(r.n),
       fecha: r.fecha,
@@ -136,6 +140,23 @@ export async function listFollowupOrders(): Promise<{ rows: Array<FollowupOrder>
       sentByName: r.sent_by,
     })),
   }
+}
+
+/**
+ * Los teléfonos de TODOS los pedidos con envío guardado, estén o no en la lista
+ * de hoy. La pantalla los normaliza igual que a los contactos y cuenta cuántas
+ * personas a las que se les escribió ya no aparecen (les cargaron el
+ * resultado). Sólo el teléfono: no hace falta nada más.
+ */
+export async function listFollowupSentPhones(): Promise<Array<string>> {
+  if (!(await followupSendsAvailable())) return []
+  const rows = await sql<{ tel: string | null }>(
+    `select distinct coalesce(nullif(btrim(qr.contact_phone), ''), u.phone) as tel
+       from ops.quote_followup_send fs
+       join quote_requests qr on qr.id = fs.quote_request_id
+       left join users u on u.id = qr.user_id`,
+  )
+  return rows.map((r) => r.tel).filter((t): t is string => !!t)
 }
 
 export async function setFollowupSent(ids: ReadonlyArray<string>, sent: boolean, actorId: string): Promise<number> {

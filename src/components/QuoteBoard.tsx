@@ -1,7 +1,13 @@
-import { useState, type DragEvent } from 'react'
+import { useEffect, useState, type DragEvent } from 'react'
 import { Link, useRouter } from '@tanstack/react-router'
 import { Camera, GripVertical, Lock } from 'lucide-react'
-import { closeQuoteRequestFn, markQuoteRequestAnsweredFn, markQuoteRequestContactedFn } from '~/fn/quote-requests'
+import { markQuoteRequestAnsweredFn, markQuoteRequestContactedFn } from '~/fn/quote-requests'
+import { getQuoteUserFlowProvenanceFn } from '~/fn/quote-user-flow'
+import { getQuoteFinalAmountFn } from '~/fn/quote-final-amount'
+import { QuoteResolvePanel } from '~/components/QuoteUserFlow'
+import type { QuoteUserFlowProvenance } from '~/lib/quote-user-flow'
+import type { QuoteFinalAmountResult } from '~/lib/quote-final-amount'
+import type { QuoteDirectContact } from '~/lib/quote-direct-contact'
 import {
   QUOTE_BOARD_COLUMNS,
   QUOTE_BOARD_COLUMN_HINTS,
@@ -21,12 +27,10 @@ import {
   quotePublicCode,
   quoteStatusLabel,
   readableQuoteRequestError,
-  type OperatorCloseReason,
   type QuoteRequestListItem,
-  type QuoteRequestOutcome,
   type QuoteRequestStatus,
 } from '~/lib/quote-requests'
-import { CloseFields, ProposalsCountField, isValidProposalsCount } from '~/components/QuoteRequestActions'
+import { DuplicateCloseForm, ProposalsCountField, isValidProposalsCount } from '~/components/QuoteRequestActions'
 import { QuoteVehicleWarnings, quoteAgeLabel } from '~/components/QuoteRequestCells'
 import { Button } from '~/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '~/components/ui/dialog'
@@ -41,7 +45,7 @@ import { cn } from '~/lib/utils'
  * ── Escribe por los mismos SPs que la ficha ────────────────────────────────
  *
  * Soltar una tarjeta llama a `markQuoteRequestContactedFn` /
- * `markQuoteRequestAnsweredFn` / `closeQuoteRequestFn` — los SPs de `ops` de la
+ * `markQuoteRequestAnsweredFn` / el paso de «Resultado y cierre» (`QuoteResolvePanel`) — los SPs de `ops` de la
  * 011/016, con el actor de la sesión. No hay un segundo camino de escritura: la
  * 011 alternativa que movía de cualquier estado a cualquier estado se descartó
  * justamente por eso (`ops-write-actions.md`).
@@ -52,7 +56,7 @@ import { cn } from '~/lib/utils'
  * irreversible. Soltar no escribe: abre un recuadro con «¿Estás seguro?» y
  * Sí / No, y ahí mismo pide lo que esa transición necesita (la cantidad de
  * propuestas para respondido; motivo, resultado y nota para cerrar). Los
- * campos son los de la ficha (`CloseFields`, `ProposalsCountField`).
+ * campos son los de la ficha (`QuoteResolvePanel`, `DuplicateCloseForm`, `ProposalsCountField`).
  *
  * ── Sin movimiento optimista ────────────────────────────────────────────────
  *
@@ -77,7 +81,14 @@ const PRESET_COUNT: Partial<Record<QuoteBoardColumn, string>> = {
 }
 type Flash = { kind: 'error' | 'done'; text: string } | null
 
-export function QuoteBoard({ rows }: { rows: ReadonlyArray<QuoteRequestListItem> }) {
+export function QuoteBoard({
+  rows,
+  directContacts = {},
+}: {
+  rows: ReadonlyArray<QuoteRequestListItem>
+  /** Contacto directo (054) por id de pedido: la tarjeta lo dice y el cierre ofrece elegir el taller. */
+  directContacts?: Record<string, QuoteDirectContact>
+}) {
   const [dragging, setDragging] = useState<QuoteRequestListItem | null>(null)
   const [over, setOver] = useState<QuoteBoardColumn | null>(null)
   const [move, setMove] = useState<Move | null>(null)
@@ -181,6 +192,7 @@ export function QuoteBoard({ rows }: { rows: ReadonlyArray<QuoteRequestListItem>
                       <BoardCard
                         key={row.id}
                         row={row}
+                        directContact={directContacts[row.id] ?? null}
                         dragging={dragging?.id === row.id}
                         onDragStart={(e) => {
                           // Firefox no arranca un arrastre sin `setData`.
@@ -215,6 +227,7 @@ export function QuoteBoard({ rows }: { rows: ReadonlyArray<QuoteRequestListItem>
           // Un recuadro nuevo por movimiento: los campos arrancan vacíos siempre.
           key={`${move.row.id}:${move.to}`}
           move={move}
+          directContact={directContacts[move.row.id] ?? null}
           onCancel={() => setMove(null)}
           onDone={(text) => {
             setMove(null)
@@ -242,11 +255,13 @@ function blockedReason(row: QuoteRequestListItem, column: QuoteBoardColumn): str
 
 function BoardCard({
   row,
+  directContact,
   dragging,
   onDragStart,
   onDragEnd,
 }: {
   row: QuoteRequestListItem
+  directContact: QuoteDirectContact | null
   dragging: boolean
   onDragStart: (e: DragEvent<HTMLElement>) => void
   onDragEnd: () => void
@@ -290,6 +305,7 @@ function BoardCard({
           <div className="text-xs text-muted-foreground">
             {quoteAgeLabel(row.ageHours)} · {quoteChannelSourceLabel(row)}
             {row.enteredManually ? ' · a mano' : ''}
+            {directContact ? ' · contacto directo' : ''}
           </div>
         </div>
         {movable ? (
@@ -369,6 +385,115 @@ const CONSEQUENCE: Record<Exclude<QuoteRequestStatus, 'received'>, string> = {
 }
 
 function TransitionDialog({
+  directContact,
+  ...props
+}: {
+  move: Move
+  directContact: QuoteDirectContact | null
+  onCancel: () => void
+  onDone: (text: string) => void
+}) {
+  return props.move.to === 'closed' ? <CloseDialog {...props} directContact={directContact} /> : <StepDialog {...props} />
+}
+
+/**
+ * Cerrar desde el tablero abre el MISMO paso de «Resultado y cierre» que la
+ * ficha (2026-12-14): resultado, fecha del trabajo, motivo, monto final. Antes
+ * cerraba sin declarar si fue (no pedía la fecha), y los dos caminos cargaban
+ * cosas distintas. «Duplicado» va aparte, igual que en la ficha.
+ */
+function CloseDialog({
+  move,
+  directContact,
+  onCancel,
+  onDone,
+}: {
+  move: Move
+  directContact: QuoteDirectContact | null
+  onCancel: () => void
+  onDone: (text: string) => void
+}) {
+  const { row } = move
+  const code = quotePublicCode(row.publicNumber)
+  const [loaded, setLoaded] = useState<{ provenance: QuoteUserFlowProvenance; finalAmount: QuoteFinalAmountResult | null } | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [duplicate, setDuplicate] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    Promise.all([
+      getQuoteUserFlowProvenanceFn({ data: { quoteRequestId: row.id } }),
+      getQuoteFinalAmountFn({ data: { quoteRequestId: row.id } }).catch(() => null),
+    ])
+      .then(([provenance, finalAmount]) => {
+        if (alive) setLoaded({ provenance, finalAmount })
+      })
+      .catch((cause: unknown) => {
+        if (alive) setLoadError(readableQuoteRequestError(cause))
+      })
+    return () => {
+      alive = false
+    }
+  }, [row.id])
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onCancel()
+      }}
+    >
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+        <DialogTitle>Cerrar {code}</DialogTitle>
+        <DialogDescription className="mt-1">
+          <span className="font-mono font-semibold text-foreground">{code}</span>
+          {row.contactName ? ` · ${row.contactName}` : ''} · {quoteStatusLabel(row.status)} →{' '}
+          <strong className="text-foreground">{quoteStatusLabel('closed')}</strong>
+        </DialogDescription>
+        <p className="mt-3 text-xs leading-relaxed text-muted-foreground">{CONSEQUENCE.closed}</p>
+
+        <div className="mt-3 flex flex-wrap gap-2" role="radiogroup" aria-label="Cómo se cierra">
+          <Button type="button" size="sm" role="radio" aria-checked={!duplicate} variant={duplicate ? 'outline' : 'default'} onClick={() => setDuplicate(false)}>
+            Resultado y cierre
+          </Button>
+          <Button type="button" size="sm" role="radio" aria-checked={duplicate} variant={duplicate ? 'default' : 'outline'} onClick={() => setDuplicate(true)}>
+            Es un duplicado o una prueba
+          </Button>
+        </div>
+
+        <div className="mt-4">
+          {duplicate ? (
+            <DuplicateCloseForm
+              quoteRequestId={row.id}
+              publicNumber={row.publicNumber}
+              onDone={onDone}
+              onCancel={() => setDuplicate(false)}
+            />
+          ) : loadError ? (
+            <p role="alert" className="text-xs text-destructive">
+              {loadError}
+            </p>
+          ) : !loaded ? (
+            <p className="text-xs text-muted-foreground">Cargando…</p>
+          ) : (
+            <QuoteResolvePanel
+              facts={row}
+              provenance={loaded.provenance}
+              selectedProposalName={undefined}
+              finalAmount={loaded.finalAmount}
+              directContact={directContact}
+              startExpanded
+              onDone={(text) => onDone(`${code}: ${text}`)}
+              onCancel={onCancel}
+            />
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function StepDialog({
   move,
   onCancel,
   onDone,
@@ -385,13 +510,7 @@ function TransitionDialog({
   const [error, setError] = useState<string | null>(null)
   // respondido
   const [count, setCount] = useState(move.presetCount ?? '')
-  // cerrar — `null` en outcome = «Sin preguntar», NO `no_response`
-  const [reason, setReason] = useState<OperatorCloseReason | null>(null)
-  const [outcome, setOutcome] = useState<QuoteRequestOutcome | null>(null)
-  const [note, setNote] = useState('')
-
-  const ready =
-    to === 'contacted' || (to === 'answered' && isValidProposalsCount(count)) || (to === 'closed' && reason !== null)
+  const ready = to === 'contacted' || (to === 'answered' && isValidProposalsCount(count))
 
   async function confirm() {
     if (!ready || busy) return
@@ -403,15 +522,6 @@ function TransitionDialog({
         await markQuoteRequestContactedFn({ data: { quoteRequestId } })
       } else if (to === 'answered') {
         await markQuoteRequestAnsweredFn({ data: { quoteRequestId, proposalsCount: Number(count.trim()) } })
-      } else if (to === 'closed' && reason) {
-        await closeQuoteRequestFn({
-          data: {
-            quoteRequestId,
-            closeReasonCode: reason,
-            outcome: outcome ?? undefined,
-            internalNote: note.trim() || undefined,
-          },
-        })
       }
       // El estado nuevo (fechas, hilo) lo escribió Postgres: se relee, no se
       // inventa una copia optimista.
@@ -452,21 +562,12 @@ function TransitionDialog({
           </DialogDescription>
 
           <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-            {to === 'received' ? null : CONSEQUENCE[to]}
+            {to === 'received' || to === 'closed' ? null : CONSEQUENCE[to]}
           </p>
 
           <fieldset disabled={busy} className="mt-4 space-y-3 disabled:opacity-60">
             {to === 'answered' ? <ProposalsCountField value={count} onChange={setCount} /> : null}
-            {to === 'closed' ? (
-              <CloseFields
-                code={reason}
-                onCode={setReason}
-                outcome={outcome}
-                onOutcome={setOutcome}
-                note={note}
-                onNote={setNote}
-              />
-            ) : null}
+
           </fieldset>
 
           {error ? (
@@ -475,9 +576,6 @@ function TransitionDialog({
             </p>
           ) : null}
 
-          {!ready && to === 'closed' ? (
-            <p className="mt-3 text-xs text-muted-foreground">Elegí un motivo para poder cerrar.</p>
-          ) : null}
 
           <div className="mt-5 flex justify-end gap-2">
             <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onCancel}>

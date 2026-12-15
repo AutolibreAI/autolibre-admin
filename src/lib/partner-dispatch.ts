@@ -342,16 +342,61 @@ export interface DispatchRows {
 }
 
 /** Qué filas pinta la tarjeta, con la búsqueda y los descartes aplicados. */
+/** Distancia en línea recta (Haversine), la misma de «Derivar a un taller» (`listPartnerCandidates`). */
+export function haversineKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  const rad = (x: number) => (x * Math.PI) / 180
+  const dLat = rad(b.lat - a.lat)
+  const dLng = rad(b.lng - a.lng)
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)))
+}
+
+/**
+ * El km de un taller del borrador: el del backend si lo manda; si no, Haversine
+ * entre el taller y el punto del pedido (`quoteMapLocation`). `null` = el taller o
+ * el pedido no tienen ubicación; `undefined` = no se puede saber.
+ */
+export function resolvedDistanceKm(
+  c: { distanceKm?: number | null },
+  partner: { lat: number; lng: number } | null | undefined,
+  pedido: { lat: number; lng: number } | null,
+): number | null | undefined {
+  if (typeof c.distanceKm === 'number') return c.distanceKm
+  if (partner && pedido) return haversineKm(partner, pedido)
+  if (c.distanceKm === null || partner === null || pedido === null) return null
+  return undefined
+}
+
+/**
+ * Del más cerca al más lejos, como «Derivar a un taller»; sin distancia al
+ * final, en el orden en que vinieron (estable).
+ */
+export function sortByDistance<T>(rows: ReadonlyArray<T>, km: (row: T) => number | null | undefined): Array<T> {
+  return rows
+    .map((row, i) => ({ row, i, d: km(row) }))
+    .sort((a, b) => {
+      const ad = typeof a.d === 'number' ? a.d : Number.POSITIVE_INFINITY
+      const bd = typeof b.d === 'number' ? b.d : Number.POSITIVE_INFINITY
+      return ad === bd ? a.i - b.i : ad - bd
+    })
+    .map((x) => x.row)
+}
+
 export function dispatchRows(
   draft: Pick<DispatchDraft, 'candidates' | 'otherPartners' | 'excluded'>,
-  opts: { query: string; discarded: ReadonlyArray<string> },
+  opts: {
+    query: string
+    discarded: ReadonlyArray<string>
+    /** Si viene, «Otros talleres» se ordena por esta distancia (2026-12-14). */
+    distanceOf?: (c: DispatchCandidate) => number | null | undefined
+  },
 ): DispatchRows {
   const discarded = new Set(opts.discarded)
   const keep = (c: DispatchCandidate) => !discarded.has(c.partnerId) && matchesPartnerSearch(c.name, opts.query)
   const searching = normalizeForSearch(opts.query) !== ''
   return {
     suggested: draft.candidates.filter(keep),
-    others: draft.otherPartners.filter(keep),
+    others: opts.distanceOf ? sortByDistance(draft.otherPartners.filter(keep), opts.distanceOf) : draft.otherPartners.filter(keep),
     discardedRows: [...draft.candidates, ...draft.otherPartners].filter((c) => discarded.has(c.partnerId)),
     excludedMatches: searching ? draft.excluded.filter((x) => matchesPartnerSearch(x.name, opts.query)) : [],
   }
@@ -481,6 +526,13 @@ export interface DispatchPartnerFacts {
   whatsapp: string | null
   /** Propuestas usadas (enviadas + retiradas) en el mes calendario de Buenos Aires. `null` sin el conteo. */
   usedThisMonth: number | null
+  /**
+   * Lo que declaró en la solicitud de alta (`partner_applications.vehicle_types`,
+   * texto crudo). `null` = sin solicitud o sin respuesta: «sin confirmar».
+   */
+  vehicleTypes: Array<string> | null
+  /** Coordenadas del taller (el par o nada), para calcular el km cuando el backend no lo manda. */
+  location?: { lat: number; lng: number } | null
 }
 
 export interface DispatchPartnerFactsResult {
@@ -488,4 +540,104 @@ export interface DispatchPartnerFactsResult {
   month: string
   usageAvailable: boolean
   byPartner: Record<string, DispatchPartnerFacts>
+  /**
+   * El vehículo del pedido, para el aviso de tipo (`~/lib/vehicle-body`):
+   * `vehicle_catalogs.vehicle_type` y una etiqueta (catálogo o texto escrito).
+   * `null` si no se pidió con un pedido.
+   */
+  requestVehicle?: { catalogType: string | null; label: string | null } | null
+}
+
+// ── Talleres despachados: el estado que se lee de un vistazo (2026-12-09) ──
+//
+// `partner_outreach.status` es el ciclo del backend. Para el operador hay cinco
+// lecturas, en este orden de "qué tan avanzado está": una propuesta ya cargada
+// para ese taller en este pedido manda sobre todo lo demás (es lo que se busca);
+// después lo que respondió el taller. `expired`/`failed`/`cancelled` cuentan como
+// "sin respuesta": no contestó, y eso es lo que importa para insistir o no.
+
+export const DISPATCHED_STATES = ['proposal', 'interested', 'details_sent', 'no_response', 'declined'] as const
+export type DispatchedState = (typeof DISPATCHED_STATES)[number]
+
+export const DISPATCHED_STATE_LABELS: Record<DispatchedState, string> = {
+  proposal: 'Propuesta cargada',
+  interested: 'Le interesa',
+  details_sent: 'Detalles enviados',
+  no_response: 'Sin respuesta',
+  declined: 'Rechazó',
+}
+
+export const DISPATCHED_STATE_TONES: Record<DispatchedState, OutreachTone> = {
+  proposal: 'success',
+  interested: 'success',
+  details_sent: 'success',
+  no_response: 'warn',
+  declined: 'danger',
+}
+
+export function dispatchedState(
+  row: Pick<OutreachRow, 'status' | 'partnerId'>,
+  proposalPartnerIds: ReadonlySet<string>,
+): DispatchedState {
+  if (proposalPartnerIds.has(row.partnerId.toLowerCase())) return 'proposal'
+  switch (row.status) {
+    case 'interested':
+      return 'interested'
+    case 'details_sent':
+      return 'details_sent'
+    case 'declined':
+      return 'declined'
+    default:
+      return 'no_response'
+  }
+}
+
+/**
+ * Ordenados por lo que respondieron: propuesta → le interesa / detalles →
+ * sin respuesta → rechazó. Dentro de cada grupo, el que respondió antes
+ * primero (y los que no respondieron, por orden de aprobación). Estable.
+ */
+export function sortDispatched<T extends Pick<OutreachRow, 'status' | 'partnerId' | 'respondedAt' | 'approvedAt'>>(
+  rows: ReadonlyArray<T>,
+  proposalPartnerIds: ReadonlySet<string>,
+): Array<T> {
+  const rank = (r: T) => DISPATCHED_STATES.indexOf(dispatchedState(r, proposalPartnerIds))
+  return rows
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => {
+      const d = rank(a.r) - rank(b.r)
+      if (d !== 0) return d
+      const ra = a.r.respondedAt ? Date.parse(a.r.respondedAt) : Infinity
+      const rb = b.r.respondedAt ? Date.parse(b.r.respondedAt) : Infinity
+      if (ra !== rb) return ra - rb
+      return a.i - b.i
+    })
+    .map((x) => x.r)
+}
+
+/**
+ * «No lo toma»: el taller dijo que sí y después no lo hace. El motivo es
+ * opcional. Hoy NO se puede guardar: el backend no expone una transición
+ * admin a `declined` (`git grep` 2026-12-09, `AdminPartnerOutreachController`
+ * sólo tiene el borrador y la aprobación). → `docs/pedido-backend-outreach-declined.md`
+ */
+export const OUTREACH_DECLINE_REASONS = ['not_rubro', 'not_brand', 'no_slot', 'other'] as const
+export type OutreachDeclineReason = (typeof OUTREACH_DECLINE_REASONS)[number]
+export const OUTREACH_DECLINE_REASON_LABELS: Record<OutreachDeclineReason, string> = {
+  not_rubro: 'No hace el rubro',
+  not_brand: 'No toma esa marca',
+  no_slot: 'Sin turno',
+  other: 'Otro',
+}
+/** `false` mientras no exista el endpoint del backend. */
+export const OUTREACH_DECLINE_AVAILABLE = false
+
+/** Los ids de partner primero si fueron despachados en el pedido, el resto después (orden estable). */
+export function prioritizeDispatched<T extends { id: string }>(
+  options: ReadonlyArray<T>,
+  dispatchedIds: ReadonlyArray<string>,
+): Array<T & { dispatched: boolean }> {
+  const set = new Set(dispatchedIds.map((id) => id.toLowerCase()))
+  const tagged = options.map((o) => ({ ...o, dispatched: set.has(o.id.toLowerCase()) }))
+  return [...tagged.filter((o) => o.dispatched), ...tagged.filter((o) => !o.dispatched)]
 }

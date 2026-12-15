@@ -1,13 +1,26 @@
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { Check, PhoneCall, UserRound, Users } from 'lucide-react'
+import { setQuoteFinalAmountFn } from '~/fn/quote-final-amount'
+import { parseAmount, amountToInput } from '~/lib/amounts'
+import {
+  WORK_DONE_TEXT_MAX,
+  compareBudgetToPaid,
+  formatPct,
+  readableFinalAmountError,
+  type QuoteFinalAmountResult,
+  type SetQuoteFinalAmountInput,
+} from '~/lib/quote-final-amount'
 import {
   QUOTE_NOT_HIRED_NOTE_MAX,
   QUOTE_NOT_HIRED_REASONS,
   QUOTE_NOT_HIRED_REASON_LABELS,
-  QUOTE_USER_OUTCOME_DECLARATIONS,
-  QUOTE_USER_OUTCOME_DECLARATION_LABELS,
+  QUOTE_RESOLUTION_CHOICE_LABELS,
+  QUOTE_RESOLVE_PARTIAL,
   actorLabel,
+  availableResolutionChoices,
+  initialResolutionChoice,
+  quoteResolutionPlan,
   canDeclareOutcomeOnBehalf,
   canSelectProposalOnBehalf,
   declareQuoteUserOutcomeOnBehalfSchema,
@@ -21,17 +34,39 @@ import {
   type QuoteUserFlowErrorAction,
   type QuoteUserFlowProvenance,
   type QuoteUserFlowStepProvenance,
-  type QuoteUserOutcomeDeclaration,
+  type QuoteResolutionChoice,
 } from '~/lib/quote-user-flow'
-import { formatPlainDay, quoteUserOutcomeLabel, readableQuoteRequestError, type QuoteRequestDetail } from '~/lib/quote-requests'
-import { declareQuoteUserOutcomeOnBehalfFn, selectQuoteProposalOnBehalfFn } from '~/fn/quote-user-flow'
+import {
+  OPEN_QUOTE_REQUEST_STATUSES,
+  OPERATOR_CLOSE_REASONS,
+  formatPlainDay,
+  quoteCloseReasonLabel,
+  quoteOutcomeLabel,
+  quoteUserOutcomeLabel,
+  readableQuoteRequestError,
+  type OperatorCloseReason,
+  type QuoteRequestDetail,
+} from '~/lib/quote-requests'
+import {
+  resolveQuoteRequestFn,
+  selectQuoteProposalOnBehalfFn,
+  type ResolveQuoteRequestInput,
+} from '~/fn/quote-user-flow'
+import { Chip } from '~/components/Filters'
 import { Button } from '~/components/ui/button'
 import { Card, CardContent } from '~/components/ui/card'
 import { Input } from '~/components/ui/input'
 import { Textarea } from '~/components/ui/textarea'
-import { formatDateTime } from '~/lib/format'
+import { formatArs, formatDateTime } from '~/lib/format'
 import { cn } from '~/lib/utils'
 import type { QuoteProposal } from '~/lib/quote-proposals'
+import { directContactPartnerNames, type QuoteDirectContact } from '~/lib/quote-direct-contact'
+
+/** Los motivos de «Resultado y cierre»: todos los del operador menos «Duplicado», que tiene su propio paso. */
+const RESOLUTION_CLOSE_REASONS = OPERATOR_CLOSE_REASONS.filter((r) => r !== 'duplicate')
+
+const isOpenQuoteStatus = (status: string) =>
+  (OPEN_QUOTE_REQUEST_STATUSES as ReadonlyArray<string>).includes(status)
 
 /**
  * «Completar en nombre de la persona» — el equipo la llama y carga desde la
@@ -280,18 +315,33 @@ export function MarkProposalSelectedButton({
  * y, si el pedido lo admite, «Declarar si fue». Con cuenta o sin ella: sin
  * cuenta sólo cambia la explicación (no hay app desde la que lo declare).
  */
+/** Lo mínimo del pedido que necesita «Resultado y cierre»: lo tienen la ficha y la fila del tablero. */
+export type QuoteResolveFacts = Pick<
+  QuoteRequestDetail,
+  'id' | 'createdAt' | 'userOutcome' | 'outcome' | 'userId' | 'status' | 'answeredAt' | 'closeReasonCode'
+>
+
 export function QuoteUserOutcomeCard({
   detail: d,
   provenance,
   selectedProposal,
+  finalAmount,
+  spendNoCharge = null,
+  directContact = null,
 }: {
   detail: QuoteRequestDetail
   provenance: QuoteUserFlowProvenance
-  /** La propuesta elegida, como contexto («taller: X»). */
+  /** La propuesta elegida, como contexto («taller: X») y como «Presupuestado». */
   selectedProposal: QuoteProposal | null
+  /** Cuánto pagó y qué le hicieron (053). `null` si no se pudo leer. */
+  finalAmount: QuoteFinalAmountResult | null
+  /** «¿Gastó?» de la 051, para lo cargado antes de la 053 (sin monto). */
+  spendNoCharge?: boolean | null
+  /** Contacto directo (054): al cerrar «Fue», con cuál de esos talleres. */
+  directContact?: QuoteDirectContact | null
 }) {
   const hasAccount = d.userId !== null
-  const declarable = canDeclareOutcomeOnBehalf(d)
+  const went = d.outcome === 'hired' || d.userOutcome === 'hired'
 
   return (
     <Card className="mb-4">
@@ -299,12 +349,12 @@ export function QuoteUserOutcomeCard({
         <div>
           <h2 className="flex items-center gap-1.5 font-heading text-base font-semibold">
             <PhoneCall className="size-4 text-muted-foreground" aria-hidden />
-            ¿Fue al taller?
+            Resultado y cierre
           </h2>
           <p className="mt-0.5 max-w-prose text-sm text-muted-foreground">
-            {hasAccount
-              ? 'Lo que la persona declara en la app después de recibir propuestas. Si no lo hizo, llamala y cargalo acá en su nombre. La reseña del taller la deja ella sola, nunca el equipo.'
-              : 'Si la persona fue al taller después de recibir propuestas. Preguntale y cargalo acá en su nombre.'}
+            ¿Fue al taller? Lo que te dijo la persona se carga en su nombre y, en el mismo paso, cierra el pedido
+            {hasAccount ? ' (si ya lo declaró en la app, arranca con eso)' : ''}. «Todavía no fue» no cierra nada. La
+            reseña del taller la deja ella sola, nunca el equipo. Un duplicado se cierra aparte, abajo.
           </p>
         </div>
 
@@ -340,72 +390,374 @@ export function QuoteUserOutcomeCard({
           </div>
         </dl>
 
-        {declarable ? (
-          <DeclareOutcomeForm key={d.id} detail={d} provenance={provenance} selectedProposal={selectedProposal} />
-        ) : (
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            {d.closeReasonCode === 'cancelled_by_user'
-              ? 'La persona canceló el pedido desde la app: no hay resultado que declarar.'
-              : 'Todavía no se le respondió (falta «Respondido»): hasta entonces no hay nada que declarar.'}
-          </p>
-        )}
+        {went || (finalAmount?.available && (finalAmount.finalAmount !== null || finalAmount.workDoneText)) ? (
+          <QuoteFinalAmountBlock
+            quoteRequestId={d.id}
+            finalAmount={finalAmount}
+            budget={selectedProposal ? { min: selectedProposal.amountMin, max: selectedProposal.amountMax } : null}
+            spendNoCharge={spendNoCharge}
+          />
+        ) : null}
+
+        <QuoteResolvePanel
+          facts={d}
+          provenance={provenance}
+          selectedProposalName={selectedProposal ? selectedProposal.providerName : null}
+          finalAmount={finalAmount}
+          directContact={directContact}
+        />
       </CardContent>
     </Card>
   )
 }
 
-function DeclareOutcomeForm({
+/**
+ * El paso de «Resultado y cierre», sin la tarjeta: lo montan la ficha y el
+ * recuadro de cierre del tablero (2026-12-14), así los dos caminos cargan lo
+ * mismo (resultado, fecha, motivo, monto final).
+ */
+export function QuoteResolvePanel({
+  facts: d,
+  provenance,
+  selectedProposalName,
+  finalAmount,
+  directContact = null,
+  startExpanded = false,
+  onDone,
+  onCancel,
+}: {
+  facts: QuoteResolveFacts
+  provenance: QuoteUserFlowProvenance
+  /** `null` = no hay elegida; `undefined` = no se sabe (el tablero no la lee). */
+  selectedProposalName: string | null | undefined
+  finalAmount: QuoteFinalAmountResult | null
+  directContact?: QuoteDirectContact | null
+  startExpanded?: boolean
+  onDone?: (text: string) => void
+  onCancel?: () => void
+}) {
+  const open = isOpenQuoteStatus(d.status)
+  const declarable = canDeclareOutcomeOnBehalf(d)
+  const choices = availableResolutionChoices({ open, declarable })
+  if (choices.length === 0)
+    return (
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        {d.closeReasonCode === 'cancelled_by_user'
+          ? 'La persona canceló el pedido desde la app: no hay resultado que declarar.'
+          : d.closeReasonCode === 'duplicate'
+            ? 'Cerrado como duplicado: no hay resultado que declarar.'
+            : 'El pedido está cerrado y nunca se le respondió: no hay resultado que declarar.'}
+      </p>
+    )
+  return (
+    <ResolveForm
+      key={d.id}
+      detail={d}
+      provenance={provenance}
+      selectedProposalName={selectedProposalName}
+      finalAmount={finalAmount}
+      directContact={directContact}
+      open={open}
+      declarable={declarable}
+      choices={choices}
+      startExpanded={startExpanded}
+      onDone={onDone}
+      onCancel={onCancel}
+    />
+  )
+}
+
+/**
+ * «Presupuestado» vs «Pagó» (053) y qué le hicieron, con «Editar» para
+ * corregirlo sin pasar por el cierre. Monto 0 = «Fue · no gastó» (reemplaza a la
+ * tarjeta «¿Gastó en el taller?» de la 051, que el SP sigue llenando).
+ */
+function QuoteFinalAmountBlock({
+  quoteRequestId,
+  finalAmount,
+  budget,
+  spendNoCharge,
+}: {
+  quoteRequestId: string
+  finalAmount: QuoteFinalAmountResult | null
+  budget: { min: number | null; max: number | null } | null
+  spendNoCharge: boolean | null
+}) {
+  const router = useRouter()
+  const formId = useId()
+  const [editing, setEditing] = useState(false)
+  const [amount, setAmount] = useState('')
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  if (!finalAmount) return null
+  if (!finalAmount.available)
+    return <p className="text-xs text-status-yellow">Falta aplicar la migración 053: no se puede cargar cuánto pagó.</p>
+
+  const paid = finalAmount.finalAmount
+  const cmp = compareBudgetToPaid(budget, paid)
+  const budgetText =
+    budget && (budget.min !== null || budget.max !== null)
+      ? budget.min !== null && budget.max !== null && budget.min !== budget.max
+        ? `${formatArs(budget.min)} a ${formatArs(budget.max)}`
+        : formatArs((budget.min ?? budget.max) as number)
+      : null
+
+  async function save() {
+    const parsed = amount.trim() === '' ? null : parseAmount(amount)
+    if (amount.trim() !== '' && parsed === null) {
+      setError('El monto no se entiende. Escribilo como 185.000 o 185000.')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      await setQuoteFinalAmountFn({ data: { quoteRequestId, finalAmount: parsed, workDoneText: text.trim() || null } })
+      setEditing(false)
+      await router.invalidate()
+    } catch (cause) {
+      setError(readableFinalAmountError(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="rounded-md border border-border p-3">
+      <dl className="grid gap-3 text-sm sm:grid-cols-3">
+        <div>
+          <dt className="mb-0.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">Presupuestado</dt>
+          <dd className="tabular-nums">{budgetText ?? <span className="text-muted-foreground">sin propuesta elegida</span>}</dd>
+        </div>
+        <div>
+          <dt className="mb-0.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">Pagó</dt>
+          <dd className="tabular-nums">
+            {paid === null ? (
+              <span className="text-muted-foreground">
+                {spendNoCharge === true ? 'no gastó (sin monto)' : spendNoCharge === false ? 'gastó (sin monto)' : 'no se sabe'}
+              </span>
+            ) : paid === 0 ? (
+              'No gastó ($ 0)'
+            ) : (
+              formatArs(paid)
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt className="mb-0.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">Diferencia</dt>
+          <dd className="tabular-nums">
+            {cmp.kind === 'within' ? (
+              'dentro de lo presupuestado'
+            ) : (cmp.kind === 'above' || cmp.kind === 'below') && cmp.pct !== null ? (
+              <span className={cn(cmp.kind === 'above' ? 'text-status-red' : 'text-status-green')}>
+                {formatPct(cmp.pct)} {cmp.kind === 'above' ? 'más' : 'menos'}
+              </span>
+            ) : (
+              <span className="text-muted-foreground">—</span>
+            )}
+          </dd>
+        </div>
+      </dl>
+      {finalAmount.workDoneText ? (
+        <p className="mt-2 whitespace-pre-wrap text-sm">
+          <span className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Qué le hicieron: </span>
+          {finalAmount.workDoneText}
+        </p>
+      ) : null}
+      {finalAmount.setAt ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          Cargado por {finalAmount.setByEmail ?? 'el equipo'}, {formatDateTime(finalAmount.setAt)} UTC.
+        </p>
+      ) : null}
+
+      {editing ? (
+        <div className="mt-3 space-y-2">
+          <FinalAmountFields formId={formId} amount={amount} onAmount={setAmount} text={text} onText={setText} />
+          {error ? <ErrorText>{error}</ErrorText> : null}
+          <div className="flex gap-2">
+            <Button type="button" size="sm" disabled={busy} onClick={() => void save()}>
+              {busy ? 'Guardando…' : 'Guardar'}
+            </Button>
+            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(false)}>
+              Cancelar
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="mt-2 h-7 px-2 text-xs"
+          onClick={() => {
+            setAmount(paid !== null ? amountToInput(paid) : '')
+            setText(finalAmount.workDoneText ?? '')
+            setError(null)
+            setEditing(true)
+          }}
+        >
+          {paid === null && !finalAmount.workDoneText ? 'Cargar cuánto pagó' : 'Editar'}
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/** Los dos campos de «Fue»: monto (con «No gastó» = $0) y qué le hicieron. */
+function FinalAmountFields({
+  formId,
+  amount,
+  onAmount,
+  text,
+  onText,
+}: {
+  formId: string
+  amount: string
+  onAmount: (v: string) => void
+  text: string
+  onText: (v: string) => void
+}) {
+  return (
+    <div className="grid gap-3 rounded-md border border-brand/30 bg-brand-soft p-3 sm:grid-cols-2">
+      <div>
+        <label htmlFor={`${formId}-final-amount`} className="mb-1 block text-sm font-medium">
+          ¿Cuánto terminó pagando?
+        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            id={`${formId}-final-amount`}
+            inputMode="decimal"
+            value={amount}
+            onChange={(e) => onAmount(e.target.value)}
+            placeholder="$ 185.000"
+            className="w-40 bg-card tabular-nums"
+          />
+          <Button
+            type="button"
+            size="sm"
+            variant={amount.trim() === '0' ? 'default' : 'outline'}
+            onClick={() => onAmount('0')}
+            className="h-8 text-xs"
+          >
+            No gastó ($ 0)
+          </Button>
+        </div>
+        <p className="mt-1 text-xs text-muted-foreground">
+          En pesos. No pisa el monto de la propuesta: se guardan los dos. Vacío = no se sabe.
+        </p>
+      </div>
+      <div>
+        <label htmlFor={`${formId}-work-done`} className="mb-1 block text-sm font-medium">
+          ¿Qué le terminaron haciendo?
+        </label>
+        <Textarea
+          id={`${formId}-work-done`}
+          value={text}
+          maxLength={WORK_DONE_TEXT_MAX}
+          rows={2}
+          onChange={(e) => onText(e.target.value)}
+          placeholder="Cambio de pastillas y rectificado de discos"
+          className="bg-card text-sm"
+        />
+      </div>
+    </div>
+  )
+}
+
+type ResolveError = { text: string; action: QuoteUserFlowErrorAction }
+
+/** El error del paso unificado: declaración (backend), cierre (SP) o la mitad. */
+function readableResolveError(cause: unknown): ResolveError {
+  const raw = cause instanceof Error ? cause.message : String(cause)
+  const partial = raw.indexOf(QUOTE_RESOLVE_PARTIAL)
+  if (partial >= 0) {
+    const rest = new Error(raw.slice(partial + QUOTE_RESOLVE_PARTIAL.length))
+    return {
+      text: `Se guardó lo que dijo la persona, pero el pedido NO se cerró: ${readableQuoteRequestError(rest)} «Reintentar» sólo cierra.`,
+      action: 'retry',
+    }
+  }
+  const declare = readableDeclareOutcomeError(cause)
+  if (declare) return declare
+  return {
+    text: readableQuoteRequestError(cause),
+    action: raw.includes('INVALID_QUOTE_REQUEST_TRANSITION') || raw.includes('QUOTE_REQUEST_NOT_FOUND') ? 'reload' : 'fix',
+  }
+}
+
+function ResolveForm({
   detail: d,
   provenance,
-  selectedProposal,
+  selectedProposalName,
+  finalAmount,
+  directContact,
+  open,
+  declarable,
+  choices,
+  startExpanded,
+  onDone,
+  onCancel,
 }: {
-  detail: QuoteRequestDetail
+  detail: QuoteResolveFacts
   provenance: QuoteUserFlowProvenance
-  selectedProposal: QuoteProposal | null
+  selectedProposalName: string | null | undefined
+  finalAmount: QuoteFinalAmountResult | null
+  directContact: QuoteDirectContact | null
+  open: boolean
+  declarable: boolean
+  choices: ReadonlyArray<QuoteResolutionChoice>
+  startExpanded: boolean
+  onDone?: (text: string) => void
+  onCancel?: () => void
 }) {
+  // Monto final y qué le hicieron (053), sólo con «Fue» y con la migración aplicada.
+  const finalAmountAvailable = finalAmount?.available === true
   // Sin las columnas del motivo en la base (migración del backend aparte), el
   // formulario no los ofrece ni los manda: un backend viejo los rechazaría.
   const notHiredAvailable = provenance.available && provenance.notHired.available
-  // Lo cargado hoy, si ya dijo «No fue»: corregir arranca desde ahí, no en blanco
-  // (mandar vacío lo borra).
   const currentNotHired =
     d.userOutcome === 'not_hired' && provenance.available && provenance.notHired.available
       ? provenance.notHired
       : null
+  const currentPerformedOn = provenance.available ? provenance.outcome.performedOn : null
   const router = useRouter()
   const formId = useId()
-  const [open, setOpen] = useState(false)
-  const [outcome, setOutcome] = useState<QuoteUserOutcomeDeclaration | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [choice, setChoice] = useState<QuoteResolutionChoice | null>(null)
   const [performedOn, setPerformedOn] = useState('')
   const [notHiredReason, setNotHiredReason] = useState<QuoteNotHiredReason | ''>('')
   const [notHiredNote, setNotHiredNote] = useState('')
+  const [closeReason, setCloseReason] = useState<OperatorCloseReason | null>(null)
+  const [threadNote, setThreadNote] = useState('')
+  const [paidInput, setPaidInput] = useState('')
+  // Contacto directo: con cuál taller fue. Con uno solo, ése.
+  const [directPartnerId, setDirectPartnerId] = useState<string>(
+    directContact && directContact.partners.length === 1 ? (directContact.partners[0]?.id ?? '') : '',
+  )
+  const [workDone, setWorkDone] = useState('')
+  const [confirming, setConfirming] = useState(false)
   const [invalid, setInvalid] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  // El payload que salió: «Reintentar» reenvía ESTE, nunca lo rearma del formulario.
-  const [sent, setSent] = useState<DeclareQuoteUserOutcomeOnBehalfInput | null>(null)
-  const { error, setError, fail } = useFlowError()
+  const [done, setDone] = useState<string | null>(null)
+  // El payload que salió: «Reintentar» reenvía ESTE (o sólo su cierre, si la declaración ya entró).
+  const [sent, setSent] = useState<ResolveQuoteRequestInput | null>(null)
+  const [error, setError] = useState<ResolveError | null>(null)
   const inFlight = useRef(false)
 
   // Calculado al abrir (handler), no en el render: el "hoy" del SSR no es el del navegador.
   const [bounds, setBounds] = useState<{ min: string; max: string } | null>(null)
 
-  function start() {
-    setBounds(performedOnBounds(d.createdAt))
-    setOutcome(null)
-    setPerformedOn('')
-    setNotHiredReason('')
-    setNotHiredNote('')
-    setInvalid(null)
-    setError(null)
-    setSent(null)
-    setOpen(true)
-  }
+  const plan = choice ? quoteResolutionPlan(choice, { open, declarable }) : null
 
-  /** Elegir el resultado. Salir de «No fue» limpia motivo y observación; volver, recupera lo cargado. */
-  function choose(o: QuoteUserOutcomeDeclaration) {
-    setOutcome(o)
+
+  function choose(c: QuoteResolutionChoice) {
+    setChoice(c)
     setInvalid(null)
-    if (o === 'not_hired') {
+    setConfirming(false)
+    const next = quoteResolutionPlan(c, { open, declarable })
+    if (next.suggestedCloseReason) setCloseReason(next.suggestedCloseReason)
+    if (c === 'not_hired') {
       const known = (QUOTE_NOT_HIRED_REASONS as ReadonlyArray<string>).includes(currentNotHired?.reason ?? '')
       setNotHiredReason(known ? (currentNotHired?.reason as QuoteNotHiredReason) : '')
       setNotHiredNote(currentNotHired?.note ?? '')
@@ -415,170 +767,365 @@ function DeclareOutcomeForm({
     }
   }
 
-  async function send(payload: DeclareQuoteUserOutcomeOnBehalfInput) {
+  function start() {
+    setBounds(performedOnBounds(d.createdAt))
+    setPerformedOn(d.userOutcome === 'hired' && currentPerformedOn ? currentPerformedOn : '')
+    setCloseReason(null)
+    setThreadNote('')
+    setPaidInput(finalAmount?.available && finalAmount.finalAmount !== null ? amountToInput(finalAmount.finalAmount) : '')
+    setWorkDone(finalAmount?.available ? (finalAmount.workDoneText ?? '') : '')
+    setInvalid(null)
+    setError(null)
+    setDone(null)
+    setSent(null)
+    setConfirming(false)
+    setChoice(null)
+    const initial = initialResolutionChoice(d, choices)
+    if (initial) choose(initial)
+    setExpanded(true)
+  }
+
+  // En el tablero el recuadro ya es el paso: arranca abierto (en el navegador,
+  // por el «hoy» de los límites de fecha).
+  useEffect(() => {
+    if (startExpanded) start()
+  }, [])
+
+  async function send(payload: ResolveQuoteRequestInput) {
     if (inFlight.current) return
     inFlight.current = true
     setBusy(true)
     setError(null)
     setSent(payload)
     try {
-      await declareQuoteUserOutcomeOnBehalfFn({ data: payload })
-      setOpen(false)
+      const result = await resolveQuoteRequestFn({ data: payload })
+      setExpanded(false)
       setSent(null)
+      const text =
+        result.declared && result.closed
+          ? 'Se guardó lo que dijo la persona y se cerró el pedido.'
+          : result.closed
+            ? 'Pedido cerrado.'
+            : result.declared
+              ? 'Se guardó lo que dijo la persona. El pedido sigue abierto.'
+              : 'Se guardó cuánto pagó.'
+      setDone(text)
       await router.invalidate()
+      onDone?.(text)
     } catch (cause) {
-      await fail(readableDeclareOutcomeError(cause), cause)
+      const readable = readableResolveError(cause)
+      setError(readable)
+      // La declaración ya entró: el reintento manda sólo el cierre.
+      if (cause instanceof Error && cause.message.includes(QUOTE_RESOLVE_PARTIAL))
+        setSent({ quoteRequestId: payload.quoteRequestId, close: payload.close })
+      if (readable.action === 'reload') void router.invalidate()
     } finally {
       inFlight.current = false
       setBusy(false)
+      setConfirming(false)
     }
+  }
+
+  function build(): ResolveQuoteRequestInput | null {
+    if (!choice || !plan) {
+      setInvalid('Elegí qué te dijo.')
+      return null
+    }
+    let declaration: DeclareQuoteUserOutcomeOnBehalfInput | undefined
+    if (plan.declare) {
+      if (choice === 'hired' && bounds && performedOn && (performedOn < bounds.min || performedOn > bounds.max)) {
+        setInvalid(`La fecha va del ${formatPlainDay(bounds.min)} (cuando entró el pedido) a hoy.`)
+        return null
+      }
+      const parsed = declareQuoteUserOutcomeOnBehalfSchema.safeParse({
+        quoteRequestId: d.id,
+        outcome: choice,
+        ...(choice === 'hired' && performedOn ? { performedOn } : {}),
+        // Con «No fue» viajan SIEMPRE los dos (null = sin motivo / sin observación),
+        // así corregir sin motivo borra el anterior. Con los otros, nunca.
+        ...(choice === 'not_hired' && notHiredAvailable
+          ? { notHiredReason: notHiredReason || null, notHiredNote: notHiredNote.trim() || null }
+          : {}),
+      })
+      if (!parsed.success) {
+        setInvalid(parsed.error.issues[0]?.message ?? 'Revisá los datos.')
+        return null
+      }
+      declaration = parsed.data
+    }
+    let final: SetQuoteFinalAmountInput | undefined
+    if (choice === 'hired' && finalAmountAvailable) {
+      const parsedPaid = paidInput.trim() === '' ? null : parseAmount(paidInput)
+      if (paidInput.trim() !== '' && parsedPaid === null) {
+        setInvalid('El monto que pagó no se entiende. Escribilo como 185.000 o 185000.')
+        return null
+      }
+      const before = finalAmount?.available ? finalAmount : null
+      const changed =
+        parsedPaid !== (before?.finalAmount ?? null) || (workDone.trim() || null) !== (before?.workDoneText ?? null)
+      if (changed) final = { quoteRequestId: d.id, finalAmount: parsedPaid, workDoneText: workDone.trim() || null }
+    }
+    let close: ResolveQuoteRequestInput['close']
+    if (plan.close) {
+      if (!closeReason) {
+        setInvalid('Elegí el motivo del cierre.')
+        return null
+      }
+      close = {
+        quoteRequestId: d.id,
+        closeReasonCode: closeReason,
+        outcome: plan.operatorOutcome ?? undefined,
+        // Una nota interna es UN renglón (`parseInternalNotes` parte por línea).
+        internalNote: threadNote.trim().replace(/\s+/g, ' ') || undefined,
+      }
+    }
+    setInvalid(null)
+    const direct = choice === 'hired' && directContact && directPartnerId ? directPartnerId : undefined
+    if (!declaration && !close && !final && !direct) {
+      setInvalid('No hay nada para guardar.')
+      return null
+    }
+    return { quoteRequestId: d.id, declaration, close, finalAmount: final, directPartnerId: direct }
   }
 
   function submit() {
-    if (!outcome) {
-      setInvalid('Elegí qué te dijo.')
+    const payload = build()
+    if (!payload) return
+    // Cerrar es definitivo: se confirma con el resumen a la vista.
+    if (payload.close && !confirming) {
+      setConfirming(true)
       return
     }
-    if (outcome === 'hired' && bounds && performedOn && (performedOn < bounds.min || performedOn > bounds.max)) {
-      setInvalid(`La fecha va del ${formatPlainDay(bounds.min)} (cuando entró el pedido) a hoy.`)
-      return
-    }
-    const parsed = declareQuoteUserOutcomeOnBehalfSchema.safeParse({
-      quoteRequestId: d.id,
-      outcome,
-      ...(outcome === 'hired' && performedOn ? { performedOn } : {}),
-      // Con «No fue» viajan SIEMPRE los dos (null = sin motivo / sin observación),
-      // así corregir sin motivo borra el anterior. Con los otros, nunca.
-      ...(outcome === 'not_hired' && notHiredAvailable
-        ? { notHiredReason: notHiredReason || null, notHiredNote: notHiredNote.trim() || null }
-        : {}),
-    })
-    if (!parsed.success) {
-      setInvalid(parsed.error.issues[0]?.message ?? 'Revisá los datos.')
-      return
-    }
-    setInvalid(null)
-    void send(parsed.data)
+    void send(payload)
   }
 
-  if (!open)
+  if (!expanded)
     return (
-      <Button type="button" size="sm" variant="outline" onClick={start} className="gap-1.5">
-        <PhoneCall className="size-3.5" aria-hidden />
-        {d.userOutcome ? 'Corregir lo que declaró' : 'Declarar si fue'}
-      </Button>
+      <div className="space-y-2">
+        <Button type="button" size="sm" variant="outline" onClick={start} className="gap-1.5">
+          <PhoneCall className="size-3.5" aria-hidden />
+          {open ? 'Cargar resultado y cerrar…' : d.userOutcome ? 'Corregir lo que declaró' : 'Declarar si fue'}
+        </Button>
+        {!open ? (
+          <p className="text-xs text-muted-foreground">El pedido ya está cerrado: esto sólo carga lo que dijo la persona.</p>
+        ) : null}
+        {done ? (
+          <p role="status" className="text-xs text-status-green">
+            {done}
+          </p>
+        ) : null}
+        {error ? <ErrorText>{error.text}</ErrorText> : null}
+      </div>
     )
+
+  const willDeclare = plan?.declare ?? false
+  const willClose = plan?.close ?? false
 
   return (
     <div className="space-y-3 rounded-md border border-border p-3">
       <p className="text-xs leading-relaxed text-muted-foreground">
-        {selectedProposal ? (
+        {directContact ? (
           <>
-            Taller: <span className="font-medium text-foreground">{selectedProposal.providerName}</span> (la propuesta
-            elegida).{' '}
+            Contacto directo: se le pasó el contacto de{' '}
+            <span className="font-medium text-foreground">{directContactPartnerNames(directContact)}</span>.{' '}
           </>
-        ) : (
-          'No hay propuesta elegida. Si fue a un taller que no estaba entre las propuestas, contalo en una nota interna. '
-        )}
-        Queda cargado por el equipo, a tu nombre.
+        ) : selectedProposalName ? (
+          <>
+            Taller: <span className="font-medium text-foreground">{selectedProposalName}</span> (la propuesta elegida).{' '}
+          </>
+        ) : selectedProposalName === null ? (
+          'No hay propuesta elegida. Si fue a un taller que no estaba entre las propuestas, contalo en la nota. '
+        ) : null}
+        Queda cargado a tu nombre.
       </p>
 
-      <fieldset>
-        <legend className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-          ¿Qué te dijo?
-        </legend>
-        <div className="flex flex-wrap gap-2" role="radiogroup">
-          {QUOTE_USER_OUTCOME_DECLARATIONS.map((o) => (
-            <Button
-              key={o}
-              type="button"
-              size="sm"
-              role="radio"
-              aria-checked={outcome === o}
-              variant={outcome === o ? 'default' : 'outline'}
-              disabled={busy}
-              onClick={() => choose(o)}
-            >
-              {QUOTE_USER_OUTCOME_DECLARATION_LABELS[o]}
-            </Button>
-          ))}
-        </div>
-      </fieldset>
-
-      {outcome === 'hired' && bounds ? (
+      <fieldset disabled={busy || confirming} className="space-y-3 disabled:opacity-60">
         <div>
-          <label htmlFor={`${formId}-performed-on`} className="mb-1 block text-xs font-medium text-muted-foreground">
-            ¿Qué día se hizo el trabajo? (obligatorio)
-          </label>
-          <Input
-            id={`${formId}-performed-on`}
-            type="date"
-            required
-            min={bounds.min}
-            max={bounds.max}
-            value={performedOn}
-            disabled={busy}
-            onChange={(e) => {
-              setPerformedOn(e.target.value)
-              setInvalid(null)
-            }}
-            className="w-44"
-          />
-          <p className="mt-1 text-xs text-muted-foreground">
-            La fecha real, no la de hoy: del {formatPlainDay(bounds.min)} a hoy.
-          </p>
+          <legend className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">¿Qué te dijo?</legend>
+          <div className="flex flex-wrap gap-2" role="radiogroup">
+            {choices.map((c) => (
+              <Button
+                key={c}
+                type="button"
+                size="sm"
+                role="radio"
+                aria-checked={choice === c}
+                variant={choice === c ? 'default' : 'outline'}
+                onClick={() => choose(c)}
+              >
+                {QUOTE_RESOLUTION_CHOICE_LABELS[c]}
+              </Button>
+            ))}
+          </div>
+          {open && !declarable && (choice === 'hired' || choice === 'not_hired') ? (
+            <p className="mt-1 text-xs text-status-yellow">
+              El pedido nunca se marcó respondido: se cierra con este resultado, pero no se puede declarar en nombre de
+              la persona.
+            </p>
+          ) : null}
         </div>
-      ) : null}
 
-      {outcome === 'not_hired' && notHiredAvailable ? (
-        <div className="space-y-3">
+        {choice === 'hired' && willDeclare && bounds ? (
           <div>
-            <label htmlFor={`${formId}-not-hired-reason`} className="mb-1 block text-xs font-medium text-muted-foreground">
-              ¿Por qué no fue? (opcional)
+            <label htmlFor={`${formId}-performed-on`} className="mb-1 block text-xs font-medium text-muted-foreground">
+              ¿Qué día se hizo el trabajo? (obligatorio)
             </label>
-            <select
-              id={`${formId}-not-hired-reason`}
-              value={notHiredReason}
-              disabled={busy}
+            <Input
+              id={`${formId}-performed-on`}
+              type="date"
+              required
+              min={bounds.min}
+              max={bounds.max}
+              value={performedOn}
               onChange={(e) => {
-                setNotHiredReason(e.target.value as QuoteNotHiredReason | '')
+                setPerformedOn(e.target.value)
                 setInvalid(null)
               }}
+              className="w-44"
+            />
+            <p className="mt-1 text-xs text-muted-foreground">
+              La fecha real, no la de hoy: del {formatPlainDay(bounds.min)} a hoy.
+            </p>
+          </div>
+        ) : null}
+
+        {choice === 'hired' && directContact && directContact.partners.length > 0 ? (
+          <div>
+            <label htmlFor={`${formId}-direct-partner`} className="mb-1 block text-sm font-medium">
+              ¿Con cuál taller lo hizo?
+            </label>
+            <select
+              id={`${formId}-direct-partner`}
+              value={directPartnerId}
+              onChange={(e) => setDirectPartnerId(e.target.value)}
               className="h-8 w-full max-w-xs rounded-md border border-input bg-background px-2 text-sm"
             >
-              <option value="">Sin motivo</option>
-              {QUOTE_NOT_HIRED_REASONS.map((r) => (
-                <option key={r} value={r}>
-                  {QUOTE_NOT_HIRED_REASON_LABELS[r]}
+              <option value="">No se sabe / con otro</option>
+              {directContact.partners.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
                 </option>
               ))}
             </select>
-          </div>
-          <div>
-            <label htmlFor={`${formId}-not-hired-note`} className="mb-1 block text-xs font-medium text-muted-foreground">
-              Observación (opcional)
-            </label>
-            <Textarea
-              id={`${formId}-not-hired-note`}
-              value={notHiredNote}
-              maxLength={QUOTE_NOT_HIRED_NOTE_MAX}
-              rows={3}
-              disabled={busy}
-              onChange={(e) => {
-                setNotHiredNote(e.target.value)
-                setInvalid(null)
-              }}
-              className="text-sm"
-            />
-            <p className="mt-1 text-right text-xs text-muted-foreground">
-              {notHiredNote.trim().length}/{QUOTE_NOT_HIRED_NOTE_MAX}
+            <p className="mt-1 text-xs text-muted-foreground">
+              Contacto directo: el taller elegido queda atribuido en Liquidaciones (se cobra igual que cualquier trabajo
+              confirmado, salvo que sea su taller de cabecera).
             </p>
           </div>
-        </div>
-      ) : null}
+        ) : null}
+
+        {choice === 'hired' && finalAmountAvailable ? (
+          <FinalAmountFields
+            formId={formId}
+            amount={paidInput}
+            onAmount={(v) => {
+              setPaidInput(v)
+              setInvalid(null)
+            }}
+            text={workDone}
+            onText={setWorkDone}
+          />
+        ) : null}
+
+        {choice === 'not_hired' && willDeclare && notHiredAvailable ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor={`${formId}-not-hired-reason`} className="mb-1 block text-xs font-medium text-muted-foreground">
+                ¿Por qué no fue? (opcional)
+              </label>
+              <select
+                id={`${formId}-not-hired-reason`}
+                value={notHiredReason}
+                onChange={(e) => {
+                  setNotHiredReason(e.target.value as QuoteNotHiredReason | '')
+                  setInvalid(null)
+                }}
+                className="h-8 w-full max-w-xs rounded-md border border-input bg-background px-2 text-sm"
+              >
+                <option value="">Sin motivo</option>
+                {QUOTE_NOT_HIRED_REASONS.map((r) => (
+                  <option key={r} value={r}>
+                    {QUOTE_NOT_HIRED_REASON_LABELS[r]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor={`${formId}-not-hired-note`} className="mb-1 block text-xs font-medium text-muted-foreground">
+                Observación (opcional)
+              </label>
+              <Textarea
+                id={`${formId}-not-hired-note`}
+                value={notHiredNote}
+                maxLength={QUOTE_NOT_HIRED_NOTE_MAX}
+                rows={2}
+                onChange={(e) => {
+                  setNotHiredNote(e.target.value)
+                  setInvalid(null)
+                }}
+                className="text-sm"
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {willClose ? (
+          <>
+            <div>
+              <p className="mb-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">Motivo del cierre</p>
+              <div className="flex flex-wrap gap-2">
+                {/* «Duplicado» va aparte: «Cerrar como duplicado» (2026-12-14). */}
+                {RESOLUTION_CLOSE_REASONS.map((r) => (
+                  <Chip key={r} active={closeReason === r} onClick={() => setCloseReason(r)}>
+                    {quoteCloseReasonLabel(r)}
+                  </Chip>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label htmlFor={`${formId}-thread-note`} className="mb-1 block text-xs font-medium text-muted-foreground">
+                Nota para el hilo (opcional) — la persona nunca la ve
+              </label>
+              <Textarea
+                id={`${formId}-thread-note`}
+                value={threadNote}
+                maxLength={2000}
+                rows={2}
+                onChange={(e) => setThreadNote(e.target.value)}
+                className="text-xs"
+              />
+            </div>
+          </>
+        ) : null}
+      </fieldset>
 
       {invalid ? <ErrorText>{invalid}</ErrorText> : null}
       {error ? <ErrorText>{error.text}</ErrorText> : null}
+
+      {confirming && choice && plan ? (
+        <div className="rounded-md border border-status-yellow/30 bg-status-yellow-bg p-3">
+          <p className="text-xs leading-relaxed text-status-yellow">
+            {willDeclare ? (
+              <>
+                Se carga en nombre de la persona: <strong>{QUOTE_RESOLUTION_CHOICE_LABELS[choice]}</strong>. Después se
+                cierra
+              </>
+            ) : (
+              'Se cierra'
+            )}{' '}
+            el pedido, y es definitivo: no se reabre y no admite más notas. Motivo:{' '}
+            <strong>{closeReason ? quoteCloseReasonLabel(closeReason) : '—'}</strong> · Resultado:{' '}
+            <strong>{plan.operatorOutcome ? quoteOutcomeLabel(plan.operatorOutcome) : 'Sin preguntar'}</strong>
+            {choice === 'hired' && paidInput.trim() !== '' && parseAmount(paidInput) !== null ? (
+              <>
+                {' '}
+                · Pagó: <strong>{parseAmount(paidInput) === 0 ? 'no gastó' : formatArs(parseAmount(paidInput) as number)}</strong>
+              </>
+            ) : null}
+            .
+          </p>
+        </div>
+      ) : null}
 
       <div className="flex flex-wrap gap-2">
         {error?.action === 'retry' && sent ? (
@@ -587,11 +1134,27 @@ function DeclareOutcomeForm({
           </Button>
         ) : (
           <Button type="button" size="sm" disabled={busy || error?.action === 'reload'} onClick={submit}>
-            {busy ? 'Guardando…' : 'Guardar'}
+            {busy
+              ? 'Guardando…'
+              : confirming
+                ? willDeclare
+                  ? 'Sí, guardar y cerrar'
+                  : 'Sí, cerrar pedido'
+                : willClose
+                  ? willDeclare
+                    ? 'Guardar y cerrar…'
+                    : 'Cerrar pedido…'
+                  : 'Guardar'}
           </Button>
         )}
-        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
-          Cancelar
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={busy}
+          onClick={() => (confirming ? setConfirming(false) : onCancel ? onCancel() : setExpanded(false))}
+        >
+          {confirming ? 'Volver' : 'Cancelar'}
         </Button>
       </div>
     </div>

@@ -113,6 +113,11 @@ export interface FeeJobFacts {
   attribution: FeeAttribution | null
   proposals: Array<FeeProposal>
   charge: FeeCharge | null
+  /**
+   * Talleres cuyo código de taller de cabecera canjeó el cliente (2026-12-09).
+   * Un trabajo con uno de ellos no paga fee. Opcional: los tests viejos no lo traen.
+   */
+  referralPartnerIds?: Array<string>
 }
 
 export interface FeePartnerFacts {
@@ -128,10 +133,11 @@ export interface FeePartnerFacts {
 
 export type FeeJobKind = 'disputa' | 'sin_atribuir' | 'liquidable'
 
-export type FeeExclusion = 'antes_de_inicio' | 'primer_trabajo' | 'paquete'
+export type FeeExclusion = 'antes_de_inicio' | 'cabecera' | 'primer_trabajo' | 'paquete'
 
 export const FEE_EXCLUSION_LABELS: Record<FeeExclusion, string> = {
   antes_de_inicio: 'Anterior a la fecha de inicio del cobro',
+  cabecera: 'Sin fee (llegó por el código de taller de cabecera)',
   primer_trabajo: 'Gratis (primer trabajo)',
   paquete: 'Cubierto por paquete',
 }
@@ -197,10 +203,15 @@ export function classifyFeeJobs(
     return { f, partnerId, partnerSource, kind }
   })
 
+  // Llegó por el código de taller de cabecera de ESE taller: sin fee, y no
+  // consume el «primer trabajo gratis» (2026-12-09).
+  const viaReferral = (f: FeeJobFacts, partnerId: string | null) =>
+    partnerId !== null && (f.referralPartnerIds ?? []).some((id) => id.toLowerCase() === partnerId.toLowerCase())
+
   // El primer trabajo de cada taller: entre los liquidables no anulados, por día.
   const firstByPartner = new Map<string, string>()
   for (const { f, partnerId } of [...base]
-    .filter((b) => b.kind === 'liquidable' && b.f.charge?.status !== 'anulado')
+    .filter((b) => b.kind === 'liquidable' && b.f.charge?.status !== 'anulado' && !viaReferral(b.f, b.partnerId))
     .sort((a, b) => byJobOrder(a.f, b.f))) {
     if (partnerId && !firstByPartner.has(partnerId)) firstByPartner.set(partnerId, f.quoteRequestId)
   }
@@ -213,6 +224,7 @@ export function classifyFeeJobs(
     let exclusion: FeeExclusion | null = null
     if (kind === 'liquidable' && status === 'pendiente') {
       if (config.FECHA_INICIO && f.jobDay < config.FECHA_INICIO) exclusion = 'antes_de_inicio'
+      else if (viaReferral(f, partnerId)) exclusion = 'cabecera'
       else if (config.PRIMER_TRABAJO_GRATIS && isFirst) exclusion = 'primer_trabajo'
     }
     return { f, partnerId, partnerSource, kind, status, isFirst, exclusion }
@@ -281,6 +293,34 @@ export function classifyFeeJobs(
 }
 
 // ── Agrupado por proveedor ──────────────────────────────────────────────────
+
+/**
+ * Cuánto lleva usado cada paquete: lo imputado por la regla (guardado o
+ * propuesto) más las imputaciones guardadas de trabajos que ya no son
+ * liquidables (no se deshicieron: siguen ocupando saldo). La usan Paquetes y
+ * «Métricas › Cobro por auto».
+ */
+export function packageUsage(
+  jobs: ReadonlyArray<FeeJob>,
+  packages: PackagesData,
+): Map<string, { persisted: number; provisional: number }> {
+  const usage = new Map<string, { persisted: number; provisional: number }>()
+  for (const j of jobs) {
+    if (!j.packageAllocation) continue
+    const u = usage.get(j.packageAllocation.packageId) ?? { persisted: 0, provisional: 0 }
+    if (j.packageAllocation.persisted) u.persisted += 1
+    else u.provisional += 1
+    usage.set(j.packageAllocation.packageId, u)
+  }
+  const counted = new Set(jobs.filter((j) => j.packageAllocation?.persisted).map((j) => j.quoteRequestId))
+  for (const a of packages.allocations) {
+    if (a.undoneAt !== null || counted.has(a.quoteRequestId)) continue
+    const u = usage.get(a.packageId) ?? { persisted: 0, provisional: 0 }
+    u.persisted += 1
+    usage.set(a.packageId, u)
+  }
+  return usage
+}
 
 export interface FeePartnerGroup {
   partner: FeePartnerFacts

@@ -8,6 +8,10 @@ import {
   type QuoteRequestOrigin,
 } from '~/lib/quote-requests'
 import { createQuoteRequestFn } from '~/fn/quote-requests'
+import { listPartnerOptionsFn } from '~/fn/partners'
+import { MultiSelect } from '~/components/MultiSelect'
+import { readableDirectContactError } from '~/lib/quote-direct-contact'
+import type { PartnerOption } from '~/lib/partners'
 import { AppUserSearch } from '~/components/QuoteUserLinker'
 import {
   EMPTY_TIMING,
@@ -86,6 +90,12 @@ export function QuoteRequestComposer() {
   const [timing, setTiming] = useState<QuoteTimingState>(EMPTY_TIMING)
   const [origin, setOrigin] = useState<QuoteRequestOrigin | ''>('')
   const [campaign, setCampaign] = useState('')
+  // «Contacto directo» (054): a quiénes se le pasó el contacto y cuándo.
+  const [kind, setKind] = useState<'pedido' | 'directo'>('pedido')
+  const [directPartners, setDirectPartners] = useState<Array<string>>([])
+  const [directOn, setDirectOn] = useState('')
+  const [partnerOptions, setPartnerOptions] = useState<Array<PartnerOption> | null>(null)
+  const [partnersError, setPartnersError] = useState<string | null>(null)
   // Avisos que viven afuera del panel (el pedido ya se creó).
   const [vehicleNote, setVehicleNote] = useState<string | null>(null)
 
@@ -104,8 +114,34 @@ export function QuoteRequestComposer() {
   const zoneIncomplete =
     locationAddress.trim() === '' && (locationLocality.trim() !== '' || locationProvince.trim() !== '')
 
+  const directIncomplete = kind === 'directo' && (directPartners.length === 0 || directOn === '')
+
   const canSubmit =
-    contactPhone.trim() !== '' && description.trim() !== '' && !zoneIncomplete && origin !== '' && !timingIncomplete(timing) && !campaignTooLong(campaign)
+    contactPhone.trim() !== '' &&
+    description.trim() !== '' &&
+    !zoneIncomplete &&
+    origin !== '' &&
+    !timingIncomplete(timing) &&
+    !campaignTooLong(campaign) &&
+    !directIncomplete
+
+  /** «Hoy» en Buenos Aires, calculado en el click (no en el render SSR). */
+  function todayBA(): string {
+    return new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10)
+  }
+
+  function chooseKind(next: 'pedido' | 'directo') {
+    setKind(next)
+    if (next === 'directo') {
+      if (directOn === '') setDirectOn(todayBA())
+      if (partnerOptions === null) {
+        setPartnersError(null)
+        listPartnerOptionsFn()
+          .then(setPartnerOptions)
+          .catch((cause: unknown) => setPartnersError(cause instanceof Error ? cause.message : String(cause)))
+      }
+    }
+  }
 
   function reset() {
     setChannel('whatsapp')
@@ -122,6 +158,9 @@ export function QuoteRequestComposer() {
     setTiming(EMPTY_TIMING)
     setOrigin('')
     setCampaign('')
+    setKind('pedido')
+    setDirectPartners([])
+    setDirectOn('')
     setLinkUser(null)
     setPickingUser(false)
     setError(null)
@@ -164,6 +203,7 @@ export function QuoteRequestComposer() {
           ...timingPayload(timing),
           origin: origin as QuoteRequestOrigin,
           campaign: campaign.trim() === '' ? undefined : campaign,
+          directContact: kind === 'directo' ? { partnerIds: directPartners, contactedOn: directOn } : undefined,
         },
       })
 
@@ -192,7 +232,7 @@ export function QuoteRequestComposer() {
       void router.invalidate()
     } catch (cause) {
       const raw = cause instanceof Error ? cause.message : String(cause)
-      setError(readableCreateQuoteRequestError(raw))
+      setError(readableDirectContactError(cause) ?? readableCreateQuoteRequestError(raw))
     } finally {
       inFlight.current = false
       setBusy(false)
@@ -236,6 +276,79 @@ export function QuoteRequestComposer() {
           </div>
 
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-5">
+            <section className="space-y-2">
+              <span className="block text-xs font-medium uppercase tracking-wider text-muted-foreground">Tipo</span>
+              <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Tipo de pedido">
+                <Button
+                  type="button"
+                  size="sm"
+                  role="radio"
+                  aria-checked={kind === 'pedido'}
+                  variant={kind === 'pedido' ? 'default' : 'outline'}
+                  onClick={() => chooseKind('pedido')}
+                >
+                  Pedido de presupuesto
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  role="radio"
+                  aria-checked={kind === 'directo'}
+                  variant={kind === 'directo' ? 'default' : 'outline'}
+                  onClick={() => chooseKind('directo')}
+                  className="gap-1.5"
+                >
+                  <Phone className="size-3.5" aria-hidden />
+                  Contacto directo
+                </Button>
+              </div>
+              {kind === 'directo' ? (
+                <div className="space-y-3 rounded-md border border-border p-3">
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    Pidió el contacto de un taller y se lo pasaste. Queda como pedido respondido, entra al seguimiento
+                    «¿contrataste?» a los 3, 7 y 14 días del contacto y, si fue, al cobro por trabajo confirmado. No se
+                    despacha nada.
+                  </p>
+                  <div className="space-y-1">
+                    <span className="block text-xs text-muted-foreground">Talleres a los que se le pasó el contacto</span>
+                    {partnersError ? (
+                      <p className="text-xs text-destructive">No se pudo traer la lista de talleres: {partnersError}</p>
+                    ) : partnerOptions === null ? (
+                      <p className="text-xs text-muted-foreground">Cargando talleres…</p>
+                    ) : (
+                      <MultiSelect
+                        label="Talleres a los que se le pasó el contacto"
+                        options={partnerOptions.map((p) => ({
+                          value: p.id,
+                          label: p.coverageZone ? `${p.name} · ${p.coverageZone}` : p.name,
+                        }))}
+                        selected={directPartners}
+                        onChange={setDirectPartners}
+                        placeholder="Elegí uno o más talleres…"
+                        searchPlaceholder="Buscar taller…"
+                        className="w-full"
+                        contentClassName="w-[min(26rem,calc(100vw-2rem))]"
+                        wrapLabels
+                      />
+                    )}
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="qrc-direct-on" className="block text-xs text-muted-foreground">
+                      Fecha del contacto
+                    </label>
+                    <Input
+                      id="qrc-direct-on"
+                      type="date"
+                      value={directOn}
+                      max={directOn === '' ? undefined : todayBA()}
+                      onChange={(e) => setDirectOn(e.target.value)}
+                      className="w-44"
+                    />
+                  </div>
+                </div>
+              ) : null}
+            </section>
+
             <section className="space-y-1.5">
               <label
                 htmlFor="qrc-channel"
@@ -482,7 +595,7 @@ export function QuoteRequestComposer() {
 
             <QuoteTimingFields idPrefix="qrc" value={timing} onChange={setTiming} disabled={busy} />
 
-            <QuoteOriginField id="qrc-origin" value={origin} onChange={setOrigin} disabled={busy} required />
+            <QuoteOriginField id="qrc-origin" value={origin} onChange={setOrigin} disabled={busy} required refText={description} />
 
             <QuoteCampaignField id="qrc-campaign" value={campaign} onChange={setCampaign} disabled={busy} />
 

@@ -1,4 +1,5 @@
 import { createServerFn } from '@tanstack/react-start'
+import { z } from 'zod'
 import {
   PARTNER_DISPATCH_UNAVAILABLE,
   approvePartnerDispatchSchema,
@@ -65,4 +66,5 @@ export const approvePartnerDispatchFn = createServerFn({ method: 'POST' })
  */
 export const getDispatchPartnerFactsFn = createServerFn({ method: 'GET' })
   .middleware([adminMiddleware])
-  .handler(async (): Promise<DispatchPartnerFactsResult> => dispatchPartnerFacts())
+  .validator(z.object({ quoteRequestId: z.uuid().optional() }).optional())
+  .handler(async ({ data }): Promise<DispatchPartnerFactsResult> => dispatchPartnerFacts(data?.quoteRequestId))

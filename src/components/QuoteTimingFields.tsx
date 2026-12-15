@@ -13,6 +13,7 @@ import {
   type QuoteRequestTiming,
 } from '~/lib/quote-requests'
 import { listQuoteCampaignsFn } from '~/fn/quote-requests'
+import { suggestOriginFromRef } from '~/lib/quote-source'
 import { Input } from '~/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '~/components/ui/select'
 
@@ -144,10 +145,16 @@ export function QuoteOriginField({
   onChange,
   disabled,
   required,
+  refText,
 }: {
   id: string
   value: QuoteRequestOrigin | ''
   onChange: (next: QuoteRequestOrigin | '') => void
+  /**
+   * El texto del pedido (lo pegado de WhatsApp). Si trae `(ref: GO|ME|WEB)`,
+   * se SUGIERE el origen con un botón; nunca se elige solo.
+   */
+  refText?: string
   disabled?: boolean
   /** En el alta a mano es obligatorio; en la edición se puede dejar vacío. */
   required?: boolean
@@ -175,7 +182,31 @@ export function QuoteOriginField({
           ))}
         </SelectContent>
       </Select>
+      <RefSuggestion text={refText} value={value} onChange={onChange} disabled={disabled} />
     </section>
+  )
+}
+
+function RefSuggestion({
+  text,
+  value,
+  onChange,
+  disabled,
+}: {
+  text: string | undefined
+  value: QuoteRequestOrigin | ''
+  onChange: (next: QuoteRequestOrigin | '') => void
+  disabled?: boolean
+}) {
+  const suggested = suggestOriginFromRef(text)
+  if (!suggested || suggested === value) return null
+  return (
+    <p className="text-xs text-muted-foreground">
+      El mensaje trae una etiqueta de origen: sugerido «{quoteOriginLabel(suggested)}».{' '}
+      <button type="button" disabled={disabled} onClick={() => onChange(suggested)} className="font-medium text-brand hover:underline">
+        Usar
+      </button>
+    </p>
   )
 }
 

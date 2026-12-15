@@ -27,6 +27,7 @@ import { listQuoteRequestsFn } from '~/fn/quote-requests'
 import { PageHeader, SsrTag } from '~/components/PageHeader'
 import { Chip, FilterGroup } from '~/components/Filters'
 import { SortHeader } from '~/components/SortHeader'
+import { QUOTE_SOURCE_GROUPS, QUOTE_SOURCE_GROUP_LABELS, quoteSourceGroupLabel } from '~/lib/quote-source'
 import { QuoteRequestsUnavailable } from '~/components/QuoteRequestsUnavailable'
 import {
   QuoteStatusBadge,
@@ -36,6 +37,7 @@ import {
 import { QuoteRequestComposer } from '~/components/QuoteRequestComposer'
 import { whatsappOptInMock } from '~/mocks/quote-whatsapp-opt-in'
 import { QuoteBoard } from '~/components/QuoteBoard'
+import { directContactPartnerNames, type QuoteDirectContact } from '~/lib/quote-direct-contact'
 import { SearchInput } from '~/components/SearchInput'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '~/components/ui/table'
 import { formatArs, formatDateTime, formatInt } from '~/lib/format'
@@ -119,7 +121,7 @@ function Pedidos() {
     )
   }
 
-  const { rows, summary, proposalsAvailable } = result
+  const { rows, summary, proposalsAvailable, directContacts } = result
 
   // `resetScroll: false`: tocar un chip no tiene por qué mandarte al tope — mismo
   // arreglo que `partners.cobertura.tsx`.
@@ -131,6 +133,7 @@ function Pedidos() {
     Boolean(search.q) ||
     (!board && search.quoteStatus !== 'all') ||
     search.quoteChannel !== 'all' ||
+    search.quoteSources.length > 0 ||
     search.quoteOutcome !== 'all' ||
     search.quoteUncontacted ||
     search.quoteIncompleteFlow ||
@@ -152,6 +155,12 @@ function Pedidos() {
                 nunca pasó por app/web/whatsapp. → `QuoteRequestComposer`,
                 `ops.create_quote_request` (migración 012). */}
             {/* Cómo terminó cada pedido, todos los canales, con CSV. → `leads.pedidos.resolucion.tsx` */}
+            <Link
+              to="/leads/pedidos/plan"
+              className="inline-flex h-8 items-center rounded-md border border-border px-3 text-sm text-muted-foreground hover:text-foreground"
+            >
+              Plan del día
+            </Link>
             <Link
               to="/leads/pedidos/seguimiento"
               className="inline-flex h-8 items-center rounded-md border border-border px-3 text-sm text-muted-foreground hover:text-foreground"
@@ -243,6 +252,28 @@ function Pedidos() {
           ))}
         </FilterGroup>
 
+        {/* Derivado al leer (`~/lib/quote-source`): no reescribe el origen guardado. */}
+        <FilterGroup
+          label="Origen"
+          onClear={search.quoteSources.length > 0 ? () => setSearch({ quoteSources: [] }) : undefined}
+        >
+          {QUOTE_SOURCE_GROUPS.map((g) => (
+            <Chip
+              key={g}
+              active={search.quoteSources.includes(g)}
+              onClick={() =>
+                setSearch({
+                  quoteSources: search.quoteSources.includes(g)
+                    ? search.quoteSources.filter((x) => x !== g)
+                    : [...search.quoteSources, g],
+                })
+              }
+            >
+              {QUOTE_SOURCE_GROUP_LABELS[g]}
+            </Chip>
+          ))}
+        </FilterGroup>
+
         <FilterGroup label="Resultado (operador)">
           <Chip active={search.quoteOutcome === 'all'} onClick={() => setSearch({ quoteOutcome: 'all' })}>
             Todos
@@ -321,7 +352,7 @@ function Pedidos() {
       </div>
 
       {board ? (
-        <QuoteBoard rows={rows} />
+        <QuoteBoard rows={rows} directContacts={directContacts} />
       ) : rows.length === 0 ? (
         <p className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground">
           {summary.total === 0
@@ -336,6 +367,7 @@ function Pedidos() {
                 <Sort label="Pedido" sortKey="createdAt" search={search} firstClick="desc" />
                 <Sort label="Estado" sortKey="status" search={search} />
                 <Sort label="Canal" sortKey="channel" search={search} />
+                <TableHead>Origen</TableHead>
                 <Sort label="Contacto" sortKey="contact" search={search} />
                 <Sort label="Vehículo" sortKey="plate" search={search} />
                 <Sort label="Propuestas" sortKey="responses" search={search} align="right" firstClick="desc" />
@@ -351,7 +383,7 @@ function Pedidos() {
             </TableHeader>
             <TableBody>
               {rows.map((r) => (
-                <QuoteRow key={r.id} row={r} />
+                <QuoteRow key={r.id} row={r} directContact={directContacts[r.id] ?? null} />
               ))}
             </TableBody>
           </Table>
@@ -440,12 +472,13 @@ function Muted({ children = '—' }: { children?: string }) {
   return <span className="text-muted-foreground/50">{children}</span>
 }
 
-function QuoteRow({ row }: { row: QuoteRequestListItem }) {
+function QuoteRow({ row, directContact }: { row: QuoteRequestListItem; directContact: QuoteDirectContact | null }) {
   const cancelledByUser = row.closeReasonCode === 'cancelled_by_user'
 
   return (
     <TableRow className={cn(row.status === 'closed' && 'opacity-70')}>
-      <TableCell className="whitespace-nowrap">
+      {/* Angosta a pedido (2026-12-09): la fecha parte en dos renglones en vez de estirar la columna. */}
+      <TableCell className="w-28 min-w-28 max-w-32 align-top">
         <Link
           to="/leads/pedidos/$quoteRequestId"
           params={{ quoteRequestId: row.id }}
@@ -454,8 +487,17 @@ function QuoteRow({ row }: { row: QuoteRequestListItem }) {
           {quotePublicCode(row.publicNumber)}
         </Link>
         {row.enteredManually ? (
-          <div className="mt-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">
-            Cargado a mano
+          <div className="mt-0.5 text-[10px] uppercase tracking-wider text-muted-foreground">A mano</div>
+        ) : null}
+        {directContact ? (
+          <div
+            className="mt-0.5 text-[10px] font-medium uppercase tracking-wider text-brand"
+            title={`Se le pasó el contacto de ${directContactPartnerNames(directContact)}`}
+          >
+            Contacto directo
+            <span className="block normal-case tracking-normal text-muted-foreground">
+              {directContactPartnerNames(directContact)}
+            </span>
           </div>
         ) : null}
         {row.photoCount ? (
@@ -464,7 +506,9 @@ function QuoteRow({ row }: { row: QuoteRequestListItem }) {
             {formatInt(row.photoCount)} {row.photoCount === 1 ? 'foto' : 'fotos'}
           </div>
         ) : null}
-        <div className="text-xs tabular-nums text-muted-foreground">{formatDateTime(row.createdAt)} UTC</div>
+        <div className="text-xs leading-snug tabular-nums text-muted-foreground" title={`${formatDateTime(row.createdAt)} UTC`}>
+          {formatDateTime(row.createdAt)}
+        </div>
         <div className="text-xs text-muted-foreground">{quoteAgeLabel(row.ageHours)}</div>
       </TableCell>
 
@@ -484,6 +528,10 @@ function QuoteRow({ row }: { row: QuoteRequestListItem }) {
       </TableCell>
 
       <TableCell className="whitespace-nowrap">{quoteChannelSourceLabel(row)}</TableCell>
+
+      <TableCell className={cn('whitespace-nowrap', row.sourceGroup === 'sin_dato' && 'text-muted-foreground')}>
+        {quoteSourceGroupLabel(row.sourceGroup)}
+      </TableCell>
 
       {/*
         Contacto y cuenta en una celda: la cuenta de AutoLibre, si hay, es un
@@ -514,7 +562,7 @@ function QuoteRow({ row }: { row: QuoteRequestListItem }) {
         </div>
       </TableCell>
 
-      <TableCell>
+      <TableCell className="max-w-[10rem]">
         {row.plate ? (
           <span className="font-mono font-semibold tracking-wider">{row.plate}</span>
         ) : (
@@ -522,14 +570,20 @@ function QuoteRow({ row }: { row: QuoteRequestListItem }) {
         )}
         {row.vehicleId ? (
           <>
-            {row.catalogLabel ? <div className="text-xs text-muted-foreground">{row.catalogLabel}</div> : null}
+            {row.catalogLabel ? (
+              <div className="line-clamp-2 text-xs text-muted-foreground" title={row.catalogLabel}>
+                {row.catalogLabel}
+              </div>
+            ) : null}
             <QuoteVehicleWarnings row={row} />
           </>
         ) : row.vehicleText ? (
           // Escrito por el operador (018): no hay auto vinculado, pero sí sabemos cuál es.
-          <div className="text-xs text-muted-foreground">{row.vehicleText}</div>
+          <div className="line-clamp-2 text-xs text-muted-foreground" title={row.vehicleText}>
+            {row.vehicleText}
+          </div>
         ) : (
-          <div className="text-xs text-muted-foreground/70">sin vehículo vinculado</div>
+          <div className="text-xs text-muted-foreground/70">sin vehículo</div>
         )}
       </TableCell>
 

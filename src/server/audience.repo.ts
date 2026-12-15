@@ -108,6 +108,8 @@ const AUDIENCE_SQL: Record<AudienceFieldKey, string> = {
 
   maintenanceUpcoming: `(select count(*) from maintenance_occurrences m
                            where m.user_id = u.id and not m.archived and m.performed_at is null)`,
+  maintenanceDone: `(select count(*) from maintenance_occurrences m
+                       where m.user_id = u.id and not m.archived and m.performed_at is not null)`,
 
   insurances: `(select count(*) from insurances i where i.user_id = u.id and not i.archived)`,
   inspections: `(select count(*) from vehicle_inspections i where i.user_id = u.id and not i.archived)`,
@@ -273,18 +275,19 @@ interface PreviewRow {
 }
 
 /**
- * Cuántos usuarios cumplen las condiciones, y quiénes son los primeros 500.
+ * Cuántos usuarios cumplen las condiciones, y quiénes son los primeros
+ * `AUDIENCE_RECIPIENT_LIMIT` (el tope de un envío).
  *
  * ── Los tres conteos van con ventana, no con una segunda consulta ───────────
  *
  * `count(*) over ()` se calcula ANTES del `limit`, así que `matched` es el total
- * real aunque sólo vuelvan 500 filas. Con dos consultas serían dos `now()` y dos
+ * real aunque vuelvan menos filas. Con dos consultas serían dos `now()` y dos
  * snapshots: el total podría no corresponderse con la lista de abajo, que es
  * justo el número que el operador va a leer antes de apretar Enviar.
  *
  * ── El orden es `created_at`, y es parte del contrato ───────────────────────
  *
- * Cuando la condición matchea más de 500, el corte tiene que ser el MISMO cada
+ * Cuando la condición matchea más que el tope, el corte tiene que ser el MISMO cada
  * vez que se previsualiza: si no, previsualizar dos veces manda dos grupos
  * distintos y el segundo envío le repite el push a la mitad. Los más viejos
  * primero, con desempate por `id` porque `created_at` puede empatar.

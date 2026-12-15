@@ -28,12 +28,51 @@ export const WHATSAPP_INBOX_BAD_RESPONSE = 'WHATSAPP_INBOX_BAD_RESPONSE'
 const partnerRefSchema = z.object({ id: z.string(), name: z.string() })
 const sentBySchema = z.object({ userId: z.string(), name: z.string().nullable() })
 
+/**
+ * Un pedido al que está vinculada una foto (AUT-170). `closed` marca los
+ * pedidos cerrados, que igual se pueden asignar.
+ */
+const attachmentAssignmentSchema = z.object({
+  quoteRequestId: z.string(),
+  publicCode: z.string(),
+  closed: z.boolean().optional().default(false),
+})
+export type WhatsAppAttachmentAssignment = z.infer<typeof attachmentAssignmentSchema>
+
+/**
+ * Un adjunto entrante (AUT-170, contrato `sdd/aut-170-whatsapp-attachments/contract` §1).
+ *
+ * TOLERANTE a propósito: `kind` y `status` son `string` (un valor nuevo se
+ * muestra crudo), y todo lo que no es el id tiene default — así un backend que
+ * todavía no manda un campo no rompe el hilo entero. `assignable` en `false`
+ * por default es lo que garantiza que contra un backend viejo nunca se
+ * ofrezca asignar (y nunca se llame a los endpoints nuevos).
+ */
+export const whatsappAttachmentSchema = z.object({
+  id: z.string(),
+  /** `image` | `sticker` | `audio` | `video` | `document`. */
+  kind: z.string(),
+  mimeType: z.string().nullable().optional().default(null),
+  sizeBytes: z.number().nullable().optional().default(null),
+  /** `pending` | `stored` | `failed` | `too_large`. */
+  status: z.string(),
+  /** Sólo con `status: 'stored'`. Se ve por `GET /admin/files/:fileId/url`. */
+  fileId: z.string().nullable().optional().default(null),
+  /** Línea `customers` ∧ stored ∧ image ∧ jpeg/png/webp — lo decide el backend. */
+  assignable: z.boolean().optional().default(false),
+  assignments: z.array(attachmentAssignmentSchema).optional().default([]),
+})
+export type WhatsAppAttachment = z.infer<typeof whatsappAttachmentSchema>
+
 export const whatsappMessageSchema = z.object({
   id: z.string(),
   conversationId: z.string(),
   clientMessageId: z.string().nullable(),
   direction: z.enum(['inbound', 'outbound']),
-  /** `text` | `template` | `button_reply` | `unsupported_media` | `unavailable` (cuerpo purgado). */
+  /**
+   * `text` | `template` | `button_reply` | `media` (sólo adjuntos, sin texto) |
+   * `unsupported_media` (histórico, antes de los adjuntos) | `unavailable` (cuerpo purgado).
+   */
   kind: z.string(),
   text: z.string().nullable(),
   /** Una referencia desconocida llega como `name: 'unregistered'`. */
@@ -53,6 +92,15 @@ export const whatsappMessageSchema = z.object({
   sentBy: sentBySchema.nullable(),
   createdAt: z.string(),
   statusUpdatedAt: z.string().nullable(),
+  /**
+   * AUT-170. `[]` en salientes, en mensajes sin adjuntos y en históricos. Un
+   * backend anterior no lo manda: ausente o `null` = `[]`. Un `text` puede
+   * traer adjuntos (texto + foto).
+   */
+  attachments: z
+    .array(whatsappAttachmentSchema)
+    .nullish()
+    .transform((v) => v ?? []),
 })
 export type WhatsAppMessage = z.infer<typeof whatsappMessageSchema>
 
@@ -79,7 +127,10 @@ export const whatsappConversationSchema = z.object({
       id: z.string(),
       direction: z.enum(['inbound', 'outbound']),
       createdAt: z.string(),
-      /** ~80 caracteres, espacios colapsados. Template → su etiqueta; botón → su título. */
+      /**
+       * ~80 caracteres, espacios colapsados. Template → su etiqueta; botón → su
+       * título; `media` → «Foto», «Audio», «3 adjuntos»… (lo arma el backend).
+       */
       preview: z.object({ kind: z.string(), text: z.string().nullable(), truncated: z.boolean() }),
     })
     .nullable(),
@@ -219,6 +270,49 @@ export const markReadInputSchema = z.object({
 })
 export const releaseToBotInputSchema = z.object({ conversationId: z.uuid() })
 
+// ── Asignar un adjunto a un pedido (AUT-170, contrato §4–§6) ────────────────
+
+/** El tope de fotos del problema por pedido; el 422 lo repite en `limit`. */
+export const PROBLEM_PHOTOS_LIMIT = 6
+
+/** §4 · Un pedido del mismo teléfono que la conversación, de cualquier canal, cerrados incluidos. */
+export const quoteRequestCandidateSchema = z.object({
+  id: z.string(),
+  publicCode: z.string(),
+  /** Crudo: el panel no lo traduce acá, sólo lo muestra. */
+  status: z.string(),
+  closed: z.boolean(),
+  serviceName: z.string().nullable(),
+  vehicleDescription: z.string().nullable(),
+  plate: z.string().nullable(),
+  /** 0..6 */
+  problemPhotoCount: z.number().int(),
+  createdAt: z.string(),
+})
+export type QuoteRequestCandidate = z.infer<typeof quoteRequestCandidateSchema>
+
+/** §4 · `GET /conversations/:id/quote-requests` — `createdAt` desc, máximo 50. */
+export const quoteRequestCandidatesSchema = z.object({
+  items: z.array(quoteRequestCandidateSchema),
+  serverNow: z.string(),
+})
+export type QuoteRequestCandidates = z.infer<typeof quoteRequestCandidatesSchema>
+
+/** §5 y §6 · 200 en los dos (idempotentes): el adjunto ya actualizado. */
+export const attachmentAssignmentResultSchema = z.object({
+  attachment: whatsappAttachmentSchema,
+  serverNow: z.string(),
+})
+export type AttachmentAssignmentResult = z.infer<typeof attachmentAssignmentResultSchema>
+
+export const conversationQuoteRequestsInputSchema = z.object({ conversationId: z.uuid() })
+export const assignAttachmentInputSchema = z.object({
+  conversationId: z.uuid(),
+  attachmentId: z.uuid(),
+  quoteRequestId: z.uuid(),
+})
+export const unassignAttachmentInputSchema = assignAttachmentInputSchema
+
 // ── Errores ─────────────────────────────────────────────────────────────────
 
 export interface WhatsAppInboxErrorDetail {
@@ -228,9 +322,17 @@ export interface WhatsAppInboxErrorDetail {
   /** Los campos del 422: el estado actualizado, para trabar el composer sin esperar al sondeo. */
   sessionWindowExpiresAt: string | null
   replyState: string | null
+  /** 422 `ATTACHMENT_NOT_ASSIGNABLE`: `not_stored` | `not_an_image` (AUT-170). */
+  reason: string | null
+  /** 422 `PROBLEM_PHOTOS_LIMIT_REACHED`: el tope (6). */
+  limit: number | null
 }
 
-export function whatsappInboxErrorMessage(detail: WhatsAppInboxErrorDetail): string {
+/** `reason` y `limit` son opcionales al ARMAR la sentinela: sólo los trae la asignación. */
+export type WhatsAppInboxErrorInput = Omit<WhatsAppInboxErrorDetail, 'reason' | 'limit'> &
+  Partial<Pick<WhatsAppInboxErrorDetail, 'reason' | 'limit'>>
+
+export function whatsappInboxErrorMessage(detail: WhatsAppInboxErrorInput): string {
   return `${WHATSAPP_INBOX_ERROR}:${JSON.stringify(detail)}`
 }
 
@@ -244,6 +346,8 @@ export function parseWhatsAppInboxError(raw: string): WhatsAppInboxErrorDetail |
       message: typeof parsed.message === 'string' ? parsed.message : '',
       sessionWindowExpiresAt: typeof parsed.sessionWindowExpiresAt === 'string' ? parsed.sessionWindowExpiresAt : null,
       replyState: typeof parsed.replyState === 'string' ? parsed.replyState : null,
+      reason: typeof parsed.reason === 'string' ? parsed.reason : null,
+      limit: typeof parsed.limit === 'number' ? parsed.limit : null,
     }
   } catch {
     return null
@@ -331,6 +435,65 @@ export function releaseToBotErrorText(raw: string): string {
   return readableWhatsAppInboxError(raw)
 }
 
+/** Copy de la asignación — PROVISIONAL, igual que el de los adjuntos. */
+export const ATTACHMENT_ASSIGN_COPY = {
+  trigger: 'Asignar a pedido',
+  title: 'Pedidos de este contacto',
+  loading: 'Buscando pedidos…',
+  empty: 'Este contacto no tiene pedidos.',
+  assign: 'Asignar',
+  unassign: 'Quitar',
+  full: 'Lleno',
+  closed: 'Cerrado',
+  assignedTo: 'En el pedido',
+  photos: 'fotos',
+} as const
+
+export type CandidateAction = 'assign' | 'unassign' | 'full'
+
+/** Quitar si la foto ya está en ese pedido (aunque esté lleno); lleno con 6; si no, asignar. */
+export function candidateAction(
+  c: Pick<QuoteRequestCandidate, 'id' | 'problemPhotoCount'>,
+  a: Pick<WhatsAppAttachment, 'assignments'>,
+): CandidateAction {
+  if (a.assignments.some((x) => x.quoteRequestId === c.id)) return 'unassign'
+  if (c.problemPhotoCount >= PROBLEM_PHOTOS_LIMIT) return 'full'
+  return 'assign'
+}
+
+export function candidateDescription(c: Pick<QuoteRequestCandidate, 'serviceName' | 'vehicleDescription' | 'plate'>): string {
+  const parts = [c.serviceName, c.vehicleDescription, c.plate].filter((x): x is string => !!x)
+  return parts.length ? parts.join(' · ') : 'Sin datos del trabajo'
+}
+
+/** El mensaje con el adjunto reemplazado por id; el MISMO objeto si no lo contiene. */
+export function withAttachment(m: WhatsAppMessage, a: WhatsAppAttachment): WhatsAppMessage {
+  if (!m.attachments.some((x) => x.id === a.id)) return m
+  return { ...m, attachments: m.attachments.map((x) => (x.id === a.id ? a : x)) }
+}
+
+/** Feedback inmediato en la lista abierta, sin volver a pedirla. */
+export function adjustPhotoCount<T extends Pick<QuoteRequestCandidate, 'problemPhotoCount'>>(c: T, done: 'assign' | 'unassign'): T {
+  const n = done === 'assign' ? c.problemPhotoCount + 1 : c.problemPhotoCount - 1
+  return { ...c, problemPhotoCount: Math.min(PROBLEM_PHOTOS_LIMIT, Math.max(0, n)) }
+}
+
+/** Los errores de §4–§6 (candidatos, asignar, desasignar). */
+export function readableAssignmentError(raw: string): string {
+  const detail = parseWhatsAppInboxError(raw)
+  if (detail?.code === 'PROBLEM_PHOTOS_LIMIT_REACHED') {
+    return `El pedido ya tiene ${detail.limit ?? PROBLEM_PHOTOS_LIMIT} fotos, el máximo.`
+  }
+  if (detail?.code === 'ATTACHMENT_NOT_ASSIGNABLE') {
+    if (detail.reason === 'not_stored') return 'El adjunto todavía no terminó de descargarse.'
+    if (detail.reason === 'not_an_image') return 'Solo se pueden asignar fotos (JPG, PNG o WebP).'
+    return 'Este adjunto no se puede asignar.'
+  }
+  if (detail?.status === 404 && !detail.code) return 'El backend desplegado todavía no tiene la asignación de adjuntos.'
+  if (detail?.status === 404) return 'El pedido o el adjunto ya no corresponden a esta conversación.'
+  return readableWhatsAppInboxError(raw)
+}
+
 // ── Presentación ────────────────────────────────────────────────────────────
 
 /** Título de una fila: los partners, o el número si no es de ninguno. */
@@ -352,6 +515,8 @@ export function lastMessagePreview(last: WhatsAppConversation['lastMessage']): s
   switch (kind) {
     case 'template':
       return t ? `Plantilla: ${t}` : 'Plantilla enviada'
+    case 'media':
+      return t ?? ATTACHMENT_FALLBACK_LABEL
     case 'unsupported_media':
       return 'Adjunto no soportado'
     case 'unavailable':
@@ -361,6 +526,114 @@ export function lastMessagePreview(last: WhatsAppConversation['lastMessage']): s
     default:
       return t ?? ''
   }
+}
+
+// ── Adjuntos (AUT-170) ──────────────────────────────────────────────────────
+//
+// ⚠ Copy PROVISIONAL: todo el texto de los adjuntos vive acá y en ningún otro
+// lado, para cambiarlo de una vez cuando producto lo cierre.
+
+export const ATTACHMENT_FALLBACK_LABEL = 'Adjunto'
+
+export const ATTACHMENT_KIND_LABELS: Record<string, string> = {
+  image: 'Foto',
+  sticker: 'Sticker',
+  audio: 'Audio',
+  video: 'Video',
+  document: 'Documento',
+}
+
+/** `null` = no hace falta decir nada (ya se ve el adjunto). */
+export const ATTACHMENT_STATUS_LABELS: Record<string, string | null> = {
+  stored: null,
+  pending: 'Descargando…',
+  failed: 'No se pudo descargar',
+  too_large: 'Demasiado grande (más de 16 MB)',
+}
+
+/** Un kind que el panel no conoce se muestra crudo. */
+export function attachmentKindLabel(kind: string): string {
+  return ATTACHMENT_KIND_LABELS[kind] ?? kind
+}
+
+/** Un status que el panel no conoce se muestra crudo. */
+export function attachmentStatusLabel(status: string): string | null {
+  return status in ATTACHMENT_STATUS_LABELS ? ATTACHMENT_STATUS_LABELS[status]! : status
+}
+
+/** «Foto» con uno, «3 adjuntos» con varios, «Adjunto» sin ninguno (histórico). */
+export function attachmentsSummary(attachments: ReadonlyArray<Pick<WhatsAppAttachment, 'kind'>>): string {
+  if (attachments.length === 0) return ATTACHMENT_FALLBACK_LABEL
+  if (attachments.length === 1) return attachmentKindLabel(attachments[0]!.kind)
+  return `${attachments.length} adjuntos`
+}
+
+export type AttachmentRenderMode = 'status' | 'image' | 'sticker' | 'audio' | 'video' | 'document' | 'file'
+
+/**
+ * Qué dibuja el hilo para un adjunto. Sin `stored` + `fileId` no hay archivo
+ * que mostrar: va el estado (descargando, falló, demasiado grande, o el status
+ * crudo si es uno nuevo). Un kind guardado que el panel no conoce se ofrece
+ * como archivo para abrir.
+ */
+export function attachmentRenderMode(a: Pick<WhatsAppAttachment, 'kind' | 'status' | 'fileId'>): AttachmentRenderMode {
+  if (a.status !== 'stored' || !a.fileId) return 'status'
+  switch (a.kind) {
+    case 'image':
+    case 'sticker':
+    case 'audio':
+    case 'video':
+    case 'document':
+      return a.kind
+    default:
+      return 'file'
+  }
+}
+
+/** `1,2 MB`, `20 KB`, `900 B`; `null` si el backend no lo sabe. */
+export function formatAttachmentSize(bytes: number | null): string | null {
+  if (bytes === null) return null
+  if (bytes < 1_000) return `${bytes} B`
+  if (bytes < 1_000_000) return `${Math.round(bytes / 1_000)} KB`
+  return `${(bytes / 1_000_000).toLocaleString('es-AR', { maximumFractionDigits: 1 })} MB`
+}
+
+// ── URL firmada de un adjunto (AUT-170, contrato §3) ────────────────────────
+
+/**
+ * Input de `getWhatsAppAttachmentUrlFn`: el `fileId` del adjunto. El server
+ * function va a `GET /admin/files/:fileId/url` (`AdminGuard`), así que no le
+ * da a un admin nada que su token no le dé ya.
+ */
+export const attachmentUrlInputSchema = z.object({ fileId: z.uuid() })
+
+export interface AttachmentSignedUrl {
+  url: string
+  /** ISO; vacío si el backend no lo mandó. */
+  expiresAt: string
+}
+
+/** Sin `expiresAt` legible se asume 10 min (la firma del backend dura 15). */
+const ASSUMED_URL_TTL_MS = 10 * 60_000
+/** Se re-firma un poco antes de vencer, para que el `<img>` no llegue tarde. */
+const RESIGN_MARGIN_MS = 60_000
+
+export function attachmentUrlExpiryMs(expiresAt: string, fetchedAtMs: number): number {
+  const parsed = Date.parse(expiresAt)
+  return Number.isFinite(parsed) ? parsed : fetchedAtMs + ASSUMED_URL_TTL_MS
+}
+
+export function attachmentUrlNeedsResign(expiryMs: number, nowMs: number): boolean {
+  return nowMs >= expiryMs - RESIGN_MARGIN_MS
+}
+
+/** Las sentinelas de `adminFileSignedUrl` (modo `detailed` de `backendError`). */
+export function readableAttachmentUrlError(raw: string): string {
+  if (raw.startsWith('BACKEND_NOT_FOUND:')) return 'El archivo ya no está disponible.'
+  if (raw.startsWith('BACKEND_UNREACHABLE:')) return 'No se pudo contactar al backend.'
+  if (raw === 'UNAUTHENTICATED' || raw === 'BACKEND_UNAUTHENTICATED') return 'Tu sesión venció. Volvé a entrar.'
+  if (raw === 'FORBIDDEN' || raw === 'BACKEND_FORBIDDEN') return 'Tu usuario no es admin.'
+  return 'No se pudo abrir el adjunto.'
 }
 
 export const MESSAGE_STATUS_LABELS: Record<string, string> = {

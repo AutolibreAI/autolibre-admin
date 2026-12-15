@@ -81,3 +81,6 @@ tmp/
 # npm no es el gestor de este repo: pnpm-lock.yaml es el unico lockfile.
 package-lock.json
 yarn.lock
+
+# Envíos del prototipo de seguimiento: traen teléfonos, nunca al repo.
+envios-prototipo*.json

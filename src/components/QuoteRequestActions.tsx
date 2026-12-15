@@ -1,26 +1,18 @@
 import { useId, useState, type ReactNode } from 'react'
 import { useRouter } from '@tanstack/react-router'
-import { CheckCheck, Lock, MessageSquarePlus, PhoneCall, XCircle } from 'lucide-react'
+import { CheckCheck, Copy, MessageSquarePlus } from 'lucide-react'
 import {
   addQuoteRequestInternalNoteFn,
   closeQuoteRequestFn,
+  findQuoteRequestByCodeFn,
   markQuoteRequestAnsweredFn,
-  markQuoteRequestContactedFn,
 } from '~/fn/quote-requests'
 import {
   OPEN_QUOTE_REQUEST_STATUSES,
-  OPERATOR_CLOSE_REASONS,
-  QUOTE_REQUEST_OUTCOMES,
   quoteCloseReasonLabel,
-  quoteNeedsManualContact,
-  quoteOutcomeLabel,
-  quoteStatusLabel,
+  quotePublicCode,
   readableQuoteRequestError,
-  type OperatorCloseReason,
-  type QuoteRequestOutcome,
 } from '~/lib/quote-requests'
-import { Chip, FilterGroup } from '~/components/Filters'
-import { formatDateTime } from '~/lib/format'
 import { Button } from '~/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '~/components/ui/card'
 import { Input } from '~/components/ui/input'
@@ -96,152 +88,241 @@ function FlashLine({ flash }: { flash: Flash }) {
 type RunFn = ReturnType<typeof useQuoteAction>['run']
 
 /**
- * «Marcar contactado», arriba en la ficha (entre Fotos y Despacho, decidido el
- * 2026-11-20) y SÓLO para los pedidos de WhatsApp y web: a esa persona hay que
- * escribirle. Uno de la app no lo necesita (`quoteNeedsManualContact`).
+ * «Acciones» de la ficha. Desde el 2026-12-14 sólo queda «Marcar respondido»,
+ * y sólo para un pedido en `contacted` (llegó ahí desde el tablero): «Marcar
+ * contactado» salió de la ficha (casi siempre quedaba sin apretar). El estado
+ * `contacted` NO cambió: lo siguen usando el tablero, el listado («Sin
+ * contactar») y las métricas de tiempo hasta contactado.
  *
- * Queda montado mientras el pedido esté abierto, también ya contactado: el
- * «Marcado como contactado» y un error tienen que seguir a la vista después de
- * que `router.invalidate()` cambie el estado (misma lección que las acciones).
+ * Cerrar vive en «Resultado y cierre» (`QuoteUserOutcomeCard`) y, aparte, en
+ * «Cerrar como duplicado» (`QuoteDuplicateCloseCard`).
  */
-export function QuoteContactedCard({
-  quoteRequestId,
-  status,
-  channel,
-  contactedAt,
-}: {
-  quoteRequestId: string
-  status: string
-  channel: string
-  contactedAt: string | null
-}) {
-  const { busy, flash, run } = useQuoteAction()
-  if (!quoteNeedsManualContact(channel) || !isOpen(status)) return null
-  return (
-    <Card className="mb-4">
-      <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-5">
-        {status === 'received' ? (
-          <>
-            <div className="min-w-0 flex-1">
-              <FormTitle>Contacto con la persona</FormTitle>
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                Entró por {channel === 'web' ? 'la web' : 'WhatsApp'}: escribile y marcalo. Mientras no esté respondido,
-                la persona todavía puede cancelarlo.
-              </p>
-            </div>
-            <Button
-              size="sm"
-              disabled={busy}
-              className="gap-1.5"
-              onClick={() =>
-                void run(() => markQuoteRequestContactedFn({ data: { quoteRequestId } }), 'Marcado como contactado.')
-              }
-            >
-              <PhoneCall className="size-3.5" aria-hidden />
-              {busy ? 'Guardando…' : 'Marcar contactado'}
-            </Button>
-          </>
-        ) : (
-          <p className="flex items-center gap-2 text-sm text-muted-foreground">
-            <CheckCheck className="size-4 text-status-green" aria-hidden />
-            Contactado{contactedAt ? ` el ${formatDateTime(contactedAt)}` : ''}.
-          </p>
-        )}
-        <div className="w-full">
-          <FlashLine flash={flash} />
-        </div>
-      </CardContent>
-    </Card>
-  )
-}
-
 export function QuoteRequestActions({
   quoteRequestId,
   status,
-  channel,
-  closeReasonCode,
   loadedProposals,
 }: {
   quoteRequestId: string
   status: string
-  /** Para decir dónde está «Marcar contactado» (o que un pedido de la app no lo necesita). */
-  channel: string
-  closeReasonCode: string | null
   /**
-   * Cuántas propuestas activas hay cargadas («Propuestas en la app», desde el
-   * 2026-10-27; antes, los presupuestos de `ops`). Sólo SIEMBRA el campo de
-   * «Marcar respondido» — la cantidad que termina en `proposals_count` es la
-   * que el operador confirme. En la práctica, cargar una propuesta ya deja el
-   * pedido en `answered` (lo mueve el backend), así que esto pesa sobre todo
-   * en el caso de cero.
+   * Cuántas propuestas activas hay cargadas. Sólo SIEMBRA el campo de «Marcar
+   * respondido»: la cantidad que termina en `proposals_count` es la que el
+   * operador confirme.
    */
   loadedProposals: number
 }) {
   const { busy, flash, run } = useQuoteAction()
-
-  if (!isOpen(status)) {
-    return (
-      <Card className="mb-4">
-        <CardContent className="pt-6">
-          <div className="flex items-start gap-2 text-sm text-muted-foreground">
-            <Lock className="mt-0.5 size-4 shrink-0" aria-hidden />
-            <p>
-              {status === 'closed'
-                ? closeReasonCode === 'cancelled_by_user'
-                  ? 'Cancelado por la persona desde la app. Un pedido cerrado no admite más transiciones ni notas internas, y no se reabre.'
-                  : 'Pedido cerrado. No admite más transiciones ni notas internas, y no se reabre.'
-                : `Estado «${quoteStatusLabel(status)}» desconocido para el panel: no se ofrecen acciones.`}
-            </p>
-          </div>
-          <FlashLine flash={flash} />
-        </CardContent>
-      </Card>
-    )
-  }
-
+  if (status !== 'contacted') return null
   return (
     <Card className="mb-4">
       <CardHeader className="pb-3">
         <CardTitle className="text-sm">Acciones</CardTitle>
       </CardHeader>
       <CardContent>
-        <div className="grid gap-8 lg:grid-cols-2">
-          <div>
-            {status === 'received' ? (
-              <div>
-                <FormTitle>Recibido</FormTitle>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {quoteNeedsManualContact(channel)
-                    ? '«Marcar contactado» está arriba, entre Fotos y Despacho por WhatsApp.'
-                    : 'Pedido de la app: no hace falta marcarlo contactado. Pasa a Respondido solo cuando se le cargan propuestas.'}
-                </p>
-              </div>
-            ) : status === 'contacted' ? (
-              <AnsweredForm
-                quoteRequestId={quoteRequestId}
-                busy={busy}
-                run={run}
-                loadedProposals={loadedProposals}
-              />
-            ) : (
-              <div>
-                <FormTitle>Respondido</FormTitle>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  Ya se le pasaron las propuestas. Lo que queda es cerrarlo cuando se sepa cómo terminó.
-                </p>
-              </div>
-            )}
-          </div>
-          <CloseForm quoteRequestId={quoteRequestId} busy={busy} run={run} />
-        </div>
-        <p className="mt-6 border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
-          Cada acción corre un stored procedure de <code className="font-mono">ops</code> que valida el estado
-          contra la fila bloqueada y deja el antes y el después en <code className="font-mono">ops.action_log</code>{' '}
-          a tu nombre.
-        </p>
+        <AnsweredForm quoteRequestId={quoteRequestId} busy={busy} run={run} loadedProposals={loadedProposals} />
         <FlashLine flash={flash} />
       </CardContent>
     </Card>
+  )
+}
+
+// ── Cerrar como duplicado ─────────────────────────────────────────────────────
+
+/**
+ * «Cerrar como duplicado» (2026-12-14), separado de «Resultado y cierre»: un
+ * duplicado (o un pedido de prueba del equipo) no tiene resultado que declarar,
+ * y no tiene sentido preguntar «¿Fue al taller?».
+ *
+ * Cierra con `close_reason_code = 'duplicate'` por el MISMO SP que todo cierre
+ * (`ops.close_quote_request`, 011/016), sin resultado del operador. El AL del
+ * pedido original es opcional; si viene, se valida contra la base y queda en el
+ * hilo («Duplicado de AL-1234») en la misma operación que el cierre.
+ *
+ * Criterio: el mismo cliente con el mismo trabajo y el mismo auto, pero en OTRA
+ * ubicación, no es un duplicado. La tarjeta lo recuerda; el panel no sugiere
+ * duplicados en ningún lado (si algún día lo hace, tiene que comparar también la
+ * ubicación).
+ *
+ * Lo usan la ficha (`QuoteDuplicateCloseCard`) y el tablero (`DuplicateCloseForm`
+ * dentro del recuadro de cierre): un solo camino.
+ */
+export function QuoteDuplicateCloseCard({
+  quoteRequestId,
+  publicNumber,
+  status,
+}: {
+  quoteRequestId: string
+  publicNumber: number
+  status: string
+}) {
+  const [doneText, setDoneText] = useState<string | null>(null)
+  if (!isOpen(status) && !doneText) return null
+  return (
+    <Card className="mb-4">
+      <CardContent className="pt-6">
+        {doneText ? (
+          <p role="status" className="text-xs text-status-green">
+            {doneText}
+          </p>
+        ) : (
+          <DuplicateCloseForm
+            quoteRequestId={quoteRequestId}
+            publicNumber={publicNumber}
+            onDone={setDoneText}
+          />
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+export function DuplicateCloseForm({
+  quoteRequestId,
+  publicNumber,
+  onDone,
+  onCancel,
+}: {
+  quoteRequestId: string
+  publicNumber: number
+  onDone: (text: string) => void
+  /** En el tablero: volver a las otras opciones del recuadro. */
+  onCancel?: () => void
+}) {
+  const router = useRouter()
+  const codeId = useId()
+  const [expanded, setExpanded] = useState(onCancel !== undefined)
+  const [original, setOriginal] = useState('')
+  const [resolved, setResolved] = useState<string | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const own = quotePublicCode(publicNumber)
+
+  async function prepare() {
+    setError(null)
+    const raw = original.trim()
+    if (raw === '') {
+      setResolved(null)
+      setConfirming(true)
+      return
+    }
+    setBusy(true)
+    try {
+      const found = await findQuoteRequestByCodeFn({ data: { code: raw } })
+      if (!found) {
+        setError(`No encontré «${raw}». Escribilo como AL-1234, o dejalo vacío.`)
+        return
+      }
+      if (found.id === quoteRequestId) {
+        setError(`${own} es este mismo pedido: poné el AL del ORIGINAL.`)
+        return
+      }
+      setResolved(found.code)
+      setConfirming(true)
+    } catch (cause) {
+      setError(readableQuoteRequestError(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function close() {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await closeQuoteRequestFn({
+        data: {
+          quoteRequestId,
+          closeReasonCode: 'duplicate',
+          internalNote: resolved ? `Duplicado de ${resolved}` : 'Cerrado como duplicado',
+        },
+      })
+      await router.invalidate()
+      onDone(`${own} cerrado como duplicado${resolved ? ` de ${resolved}` : ''}.`)
+    } catch (cause) {
+      setError(readableQuoteRequestError(cause))
+      setConfirming(false)
+      if (cause instanceof Error && cause.message.includes('INVALID_QUOTE_REQUEST_TRANSITION')) void router.invalidate()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!expanded)
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <FormTitle>¿Es un duplicado o una prueba?</FormTitle>
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Se cierra sin resultado y deja de contar en métricas, en el seguimiento y en el Plan del día.
+          </p>
+        </div>
+        <Button type="button" size="sm" variant="outline" className="gap-1.5" onClick={() => setExpanded(true)}>
+          <Copy className="size-3.5" aria-hidden />
+          Cerrar como duplicado…
+        </Button>
+      </div>
+    )
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <FormTitle>Cerrar como duplicado</FormTitle>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          Mismo cliente, mismo trabajo y mismo auto que otro pedido. Si es en otra ubicación, NO es un duplicado. También
+          sirve para los pedidos de prueba del equipo. No pide «¿Fue al taller?» ni declara resultado.
+        </p>
+      </div>
+      <div className="space-y-1">
+        <label htmlFor={codeId} className="block text-xs text-muted-foreground">
+          AL del pedido original (opcional)
+        </label>
+        <Input
+          id={codeId}
+          value={original}
+          disabled={busy || confirming}
+          onChange={(e) => {
+            setOriginal(e.currentTarget.value)
+            setError(null)
+          }}
+          placeholder="AL-1234"
+          maxLength={20}
+          className="w-40 font-mono text-xs"
+        />
+      </div>
+      {confirming ? (
+        <div className="rounded-md border border-status-yellow/30 bg-status-yellow-bg p-3">
+          <p className="text-xs leading-relaxed text-status-yellow">
+            Se cierra <strong>{own}</strong> como <strong>{quoteCloseReasonLabel('duplicate')}</strong>, sin resultado. Es
+            definitivo. Nota en el hilo: «{resolved ? `Duplicado de ${resolved}` : 'Cerrado como duplicado'}».
+          </p>
+        </div>
+      ) : null}
+      {error ? (
+        <p role="alert" className="text-xs leading-relaxed text-destructive">
+          {error}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" size="sm" disabled={busy} onClick={() => void (confirming ? close() : prepare())}>
+          {busy ? 'Guardando…' : confirming ? 'Sí, cerrar como duplicado' : 'Cerrar como duplicado…'}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={busy}
+          onClick={() => {
+            if (confirming) setConfirming(false)
+            else if (onCancel) onCancel()
+            else setExpanded(false)
+          }}
+        >
+          {confirming ? 'Volver' : 'Cancelar'}
+        </Button>
+      </div>
+    </div>
   )
 }
 
@@ -297,95 +378,6 @@ function AnsweredForm({
   )
 }
 
-// ── abierto → closed ─────────────────────────────────────────────────────────
-
-/**
- * Cerrar es irreversible (el SP no reabre y un cerrado no admite notas), así
- * que el botón no cierra: pide confirmación en línea, con el resumen de lo que
- * se va a guardar. Mientras se confirma, los campos quedan bloqueados — lo que
- * se confirma es exactamente lo que viaja.
- */
-function CloseForm({ quoteRequestId, busy, run }: { quoteRequestId: string; busy: boolean; run: RunFn }) {
-  const [code, setCode] = useState<OperatorCloseReason | null>(null)
-  // `null` = "Sin preguntar": no se sabe cómo terminó. NO es `no_response`.
-  const [outcome, setOutcome] = useState<QuoteRequestOutcome | null>(null)
-  const [note, setNote] = useState('')
-  const [confirming, setConfirming] = useState(false)
-
-  return (
-    <form
-      className="space-y-3"
-      onSubmit={(e) => {
-        e.preventDefault()
-        if (!code || !confirming) return
-        void run(
-          () =>
-            closeQuoteRequestFn({
-              data: {
-                quoteRequestId,
-                closeReasonCode: code,
-                outcome: outcome ?? undefined,
-                internalNote: note.trim() || undefined,
-              },
-            }),
-          'Pedido cerrado.',
-        ).then((ok) => {
-          if (!ok) setConfirming(false)
-        })
-      }}
-    >
-      <div>
-        <FormTitle>Cerrar pedido</FormTitle>
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          Desde cualquier estado abierto. «Cancelado por el usuario» no se ofrece: lo pone sólo la app.
-        </p>
-      </div>
-
-      <fieldset disabled={confirming || busy} className="space-y-3 disabled:opacity-60">
-        <CloseFields
-          code={code}
-          onCode={setCode}
-          outcome={outcome}
-          onOutcome={setOutcome}
-          note={note}
-          onNote={setNote}
-        />
-      </fieldset>
-
-      {confirming && code ? (
-        <div className="rounded-md border border-status-yellow/30 bg-status-yellow-bg p-3">
-          <p className="text-xs leading-relaxed text-status-yellow">
-            Cerrar es definitivo: el pedido no se reabre y no admite más notas internas. Motivo:{' '}
-            <strong>{quoteCloseReasonLabel(code)}</strong> · Resultado:{' '}
-            <strong>{outcome ? quoteOutcomeLabel(outcome) : 'Sin preguntar'}</strong>.
-          </p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <Button type="submit" size="sm" disabled={busy} className="gap-1.5">
-              <XCircle className="size-3.5" aria-hidden />
-              {busy ? 'Cerrando…' : 'Sí, cerrar pedido'}
-            </Button>
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setConfirming(false)}>
-              Volver
-            </Button>
-          </div>
-        </div>
-      ) : (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={busy || code === null}
-          onClick={() => setConfirming(true)}
-          className="gap-1.5"
-        >
-          <XCircle className="size-3.5" aria-hidden />
-          Cerrar pedido…
-        </Button>
-      )}
-    </form>
-  )
-}
-
 // ── Campos compartidos con el tablero ────────────────────────────────────────
 //
 // El tablero de `/leads/pedidos` (`QuoteBoard`) mueve estados con los MISMOS
@@ -436,76 +428,6 @@ export function ProposalsCountField({
           : ''}
       </p>
     </div>
-  )
-}
-
-/**
- * Motivo, resultado y nota del cierre. Controlado: quien lo monta es dueño del
- * estado y de la confirmación. `null` en `outcome` = «Sin preguntar», que NO
- * es `no_response`.
- */
-export function CloseFields({
-  code,
-  onCode,
-  outcome,
-  onOutcome,
-  note,
-  onNote,
-}: {
-  code: OperatorCloseReason | null
-  onCode: (code: OperatorCloseReason) => void
-  outcome: QuoteRequestOutcome | null
-  onOutcome: (outcome: QuoteRequestOutcome | null) => void
-  note: string
-  onNote: (note: string) => void
-}) {
-  const noteId = useId()
-  return (
-    <>
-      <FilterGroup label="Motivo">
-        {OPERATOR_CLOSE_REASONS.map((r) => (
-          <Chip key={r} active={code === r} onClick={() => onCode(r)}>
-            {quoteCloseReasonLabel(r)}
-          </Chip>
-        ))}
-      </FilterGroup>
-
-      <FilterGroup label="Resultado (según el operador)">
-        <Chip active={outcome === null} onClick={() => onOutcome(null)}>
-          Sin preguntar
-        </Chip>
-        {QUOTE_REQUEST_OUTCOMES.map((o) => (
-          <Chip key={o} active={outcome === o} onClick={() => onOutcome(o)}>
-            {quoteOutcomeLabel(o)}
-          </Chip>
-        ))}
-      </FilterGroup>
-      <p className="text-xs leading-relaxed text-muted-foreground">
-        «Sin preguntar» es que no se sabe; «No respondió» es que se le preguntó y no contestó. Lo que declara la
-        persona desde la app va aparte y esto no lo toca.
-      </p>
-
-      <div className="space-y-1">
-        <label htmlFor={noteId} className="block text-xs text-muted-foreground">
-          Nota para el hilo (opcional) — la persona nunca la ve
-        </label>
-        <Textarea
-          id={noteId}
-          value={note}
-          onChange={(e) => {
-            const next = e.currentTarget.value
-            onNote(next)
-          }}
-          maxLength={2000}
-          rows={2}
-          className="text-xs"
-        />
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          Se agrega al hilo de notas internas en el mismo momento que el cierre: un pedido cerrado no admite
-          notas nuevas, así que las dos cosas viajan juntas.
-        </p>
-      </div>
-    </>
   )
 }
 

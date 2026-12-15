@@ -1,6 +1,7 @@
 import { Link, createFileRoute } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
-import { getPartnerReferralsFn } from '~/fn/partner-referrals'
+import { getPartnerReferralsFn, getReferralRedemptionsFn } from '~/fn/partner-referrals'
+import { ReferralRedemptions } from '~/components/ReferralRedemptions'
 import { Chip, FilterGroup } from '~/components/Filters'
 import { GrowthChart } from '~/components/GrowthChart'
 import { PageHeader, SsrTag } from '~/components/PageHeader'
@@ -36,14 +37,21 @@ export const Route = createFileRoute('/_authed/partners/cabecera')({
   validateSearch: partnerReferralsSearchSchema,
   loaderDeps: ({ search }) => ({ referralUnit: search.referralUnit }),
   ssr: 'data-only',
-  loader: ({ deps, abortController }) =>
-    getPartnerReferralsFn({ data: deps, signal: abortController.signal }),
+  loader: async ({ deps, abortController }) => {
+    const signal = abortController.signal
+    const [summary, redemptions] = await Promise.all([
+      getPartnerReferralsFn({ data: deps, signal }),
+      // Quién canjeó cada código (2026-12-09): lista con personas, sin la 027.
+      getReferralRedemptionsFn({ data: { partnerId: null }, signal }),
+    ])
+    return { summary, redemptions }
+  },
   head: () => ({ meta: [{ title: 'Partners · Taller de cabecera — AutoLibre' }] }),
   component: PartnerReferralsPage,
 })
 
 function PartnerReferralsPage() {
-  const result = Route.useLoaderData()
+  const { summary: result, redemptions } = Route.useLoaderData()
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
 
@@ -131,6 +139,15 @@ function PartnerReferralsPage() {
       <section className="mb-6">
         <h2 className="mb-2 font-heading text-sm font-semibold">Por código</h2>
         <CodeTable rows={result.codes} />
+      </section>
+
+      <section className="mb-6">
+        <h2 className="mb-1 font-heading text-sm font-semibold">Quién canjeó cada código</h2>
+        <p className="mb-2 text-xs text-muted-foreground">
+          Los conteos de esta sección excluyen cuentas admin, miembros del propio taller y canjes marcados «prueba».
+          Los de arriba (función 027) sólo excluyen cuentas internas.
+        </p>
+        <ReferralRedemptions data={redemptions} />
       </section>
 
       <div className="space-y-1 text-xs text-muted-foreground">

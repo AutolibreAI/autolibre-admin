@@ -82,6 +82,7 @@ interface JobRow {
   fc_void_reason: string | null
   fc_by: string | null
   fc_updated_at: Date | string | null
+  referral_partner_ids: Array<string> | null
 }
 
 const USER_LABEL = (a: string) => `coalesce(nullif(btrim(${a}.name), ''), ${a}.email)`
@@ -104,6 +105,20 @@ export async function listFeeJobFacts(): Promise<Array<FeeJobFacts> | null> {
     ),
   ])
   const { columns, joins } = selectPieces(pieces)
+  // Taller de cabecera (2026-12-09): los talleres cuyo código canjeó el cliente.
+  // Un trabajo con ESE taller no paga fee. Cualquier canje (vigente o quitado):
+  // el cliente llegó por el código igual.
+  const referrals = await sqlOne<{ ok: boolean }>(
+    `select to_regclass('public.preferred_partners') is not null
+            and to_regclass('public.partner_referral_codes') is not null as ok`,
+  )
+  const referralCol = referrals?.ok
+    ? `,
+                   (select array_agg(distinct c.partner_id::text)
+                      from preferred_partners pp2 join partner_referral_codes c on c.id = pp2.referral_code_id
+                     where qr.user_id is not null and pp2.user_id = qr.user_id) as referral_partner_ids`
+    : `,
+                   null::text[] as referral_partner_ids`
 
   const vehicleText =
     textSource === 'column'
@@ -155,7 +170,7 @@ export async function listFeeJobFacts(): Promise<Array<FeeJobFacts> | null> {
                    fc.partner_id as fc_partner_id, fc.status as fc_status, fc.amount as fc_amount,
                    fc.notified_at as fc_notified_at, to_char(fc.paid_on, 'YYYY-MM-DD') as fc_paid_on,
                    fc.payment_method as fc_payment_method, fc.note as fc_note, fc.void_reason as fc_void_reason,
-                   ${USER_LABEL('fcu')} as fc_by, fc.updated_at as fc_updated_at${columns}
+                   ${USER_LABEL('fcu')} as fc_by, fc.updated_at as fc_updated_at${referralCol}${columns}
               from quote_requests qr
               left join users u on u.id = qr.user_id
               left join vehicles v on v.id = qr.vehicle_id
@@ -191,6 +206,7 @@ export async function listFeeJobFacts(): Promise<Array<FeeJobFacts> | null> {
     services: r.op_services?.length ? r.op_services : r.op_rubros?.length ? r.op_rubros : (r.ai_services ?? []),
     selectedPartnerId: r.selected_partner_id,
     selectedPartnerName: r.selected_provider_name,
+    referralPartnerIds: r.referral_partner_ids ?? [],
     attribution: r.fa_partner_id
       ? { partnerId: r.fa_partner_id, partnerName: r.fa_partner_name, note: r.fa_note, byName: r.fa_by, at: toIso(r.fa_at) ?? '' }
       : null,
@@ -248,6 +264,29 @@ export async function listFeePartnerFacts(partnerIds: ReadonlyArray<string>): Pr
       sourcer: r.member_id && r.member_name ? { memberId: r.member_id, name: r.member_name, active: r.member_active === true } : null,
     }
   })
+}
+
+/**
+ * Los hechos de Liquidaciones y Paquetes: trabajos confirmados, sus proveedores
+ * y los paquetes. Lo usan las dos pantallas y «Métricas › Cobro por auto», así
+ * los números salen del MISMO lugar. `null` sin la 038.
+ */
+export async function loadFeeFacts(): Promise<{
+  jobs: Array<FeeJobFacts>
+  partners: Array<FeePartnerFacts>
+  packages: PackagesData | null
+} | null> {
+  const [jobs, packages] = await Promise.all([listFeeJobFacts(), listPackagesData()])
+  if (!jobs) return null
+  const ids = new Set<string>()
+  for (const j of jobs) {
+    if (j.selectedPartnerId) ids.add(j.selectedPartnerId)
+    if (j.attribution) ids.add(j.attribution.partnerId)
+    if (j.charge) ids.add(j.charge.partnerId)
+  }
+  for (const p of packages?.packages ?? []) ids.add(p.partnerId)
+  const partners = await listFeePartnerFacts([...ids])
+  return { jobs, partners, packages }
 }
 
 export async function attributePartnerFee(input: AttributePartnerFeeInput, actorId: string): Promise<void> {

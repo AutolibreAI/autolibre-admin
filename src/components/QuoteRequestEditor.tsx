@@ -279,7 +279,7 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
 
             {detail.origin.available && detail.enteredManually ? (
               <Group title="Origen">
-                <QuoteOriginField id="qre-origin" value={origin} onChange={setOrigin} disabled={busy} />
+                <QuoteOriginField id="qre-origin" value={origin} onChange={setOrigin} disabled={busy} refText={description} />
               </Group>
             ) : null}
 

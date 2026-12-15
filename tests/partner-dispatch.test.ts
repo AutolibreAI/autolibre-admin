@@ -1,6 +1,7 @@
 // node --test tests/   (Node 24 corre TypeScript sin compilar)
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import * as D from '../src/lib/partner-dispatch.ts'
 import {
   DEFAULT_PRESELECTED_DISPATCH,
   MAX_DISPATCH_SLOTS,
@@ -195,4 +196,54 @@ test('la selección por default respeta los lugares libres y la readiness', () =
   assert.deepEqual(defaultDispatchSelection({ ready: true, freeSlots: 2, candidates: many }), ['a', 'b'])
   assert.deepEqual(defaultDispatchSelection({ ready: true, freeSlots: 0, candidates: many }), [])
   assert.deepEqual(defaultDispatchSelection({ ready: false, freeSlots: 10, candidates: many }), [])
+})
+
+test('talleres despachados: estado y orden por lo que respondieron (AL-1295)', () => {
+  const rows = [
+    { partnerId: 'A', status: 'template_sent', respondedAt: null, approvedAt: '1' },
+    { partnerId: 'B', status: 'details_sent', respondedAt: '2026-12-01T13:59:48Z', approvedAt: '1' },
+    { partnerId: 'C', status: 'declined', respondedAt: '2026-12-01T13:10:00Z', approvedAt: '1' },
+    { partnerId: 'D', status: 'details_sent', respondedAt: '2026-12-01T13:19:34Z', approvedAt: '1' },
+    { partnerId: 'E', status: 'expired', respondedAt: null, approvedAt: '1' },
+    { partnerId: 'F', status: 'interested', respondedAt: '2026-12-01T14:00:00Z', approvedAt: '1' },
+  ]
+  const withProposal = new Set(['b'])
+  assert.equal(D.dispatchedState(rows[0], withProposal), 'no_response')
+  assert.equal(D.dispatchedState(rows[1], withProposal), 'proposal')
+  assert.equal(D.dispatchedState(rows[4], withProposal), 'no_response')
+  assert.deepEqual(
+    D.sortDispatched(rows, withProposal).map((r) => r.partnerId),
+    ['B', 'F', 'D', 'A', 'E', 'C'],
+  )
+})
+
+test('cargar propuesta: los despachados primero', () => {
+  const out = D.prioritizeDispatched([{ id: 'x' }, { id: 'Y' }, { id: 'z' }], ['y', 'z'])
+  assert.deepEqual(out.map((o) => o.id), ['Y', 'z', 'x'])
+  assert.equal(out[2].dispatched, false)
+})
+
+// ── «Otros talleres» por distancia (2026-12-14) ─────────────────────────────
+
+test('resolvedDistanceKm: el km del backend manda; si no viene, Haversine con el taller', () => {
+  assert.equal(D.resolvedDistanceKm({ distanceKm: 2.5 }, { lat: 0, lng: 0 }, { lat: 1, lng: 1 }), 2.5)
+  const km = D.resolvedDistanceKm({}, { lat: -34.6037, lng: -58.3816 }, { lat: -34.6137, lng: -58.3816 })
+  assert.ok(typeof km === 'number' && Math.abs(km - 1.11) < 0.02)
+  assert.equal(D.resolvedDistanceKm({ distanceKm: null }, undefined, { lat: 0, lng: 0 }), null)
+  assert.equal(D.resolvedDistanceKm({}, null, { lat: 0, lng: 0 }), null)
+  assert.equal(D.resolvedDistanceKm({}, undefined, { lat: 0, lng: 0 }), undefined)
+})
+
+test('sortByDistance: más cerca primero, sin distancia al final y estable', () => {
+  const rows = [
+    { id: 'a', d: null },
+    { id: 'b', d: 7 },
+    { id: 'c', d: undefined },
+    { id: 'd', d: 1.2 },
+    { id: 'e', d: 7 },
+  ]
+  assert.deepEqual(
+    D.sortByDistance(rows, (r) => r.d).map((r) => r.id),
+    ['d', 'b', 'e', 'a', 'c'],
+  )
 })

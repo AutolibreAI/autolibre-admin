@@ -20,7 +20,7 @@ Relevado en producción el 2026-11-03 (`autolibre`, `doadmin`, puerto 25060), s�
 | Automatizaciones por evento del pedido (`/notificaciones/automatizaciones`) | Contra mock. 7 plantillas de seguimiento, todas pausadas |
 | Canales | `notification_channel` = `push \| email \| sms`. El 100 % de lo enviado es push. No existe WhatsApp |
 | Deep link | Ninguna notificación lleva destino: tocarla abre la home de la app |
-| Tope por envío | 500 destinatarios (DTO de `POST /notifications/broadcast`). Hay 850 usuarios reales y 586 con token push |
+| Tope por envío | **Resuelto por el backend, sin desplegar** (rama `feat/notifications-async-broadcast`, 2026-12-08): hasta 10.000 destinatarios, procesados en background en lotes de 500, con progreso por `GET /notifications/broadcast/:id`. El panel ya está adaptado. Hasta el deploy, producción sigue con 500 |
 
 Reglas del pedido que las automatizaciones respetan (decididas por producto, sin modelar en la base):
 72 h abierto · hasta 3 propuestas, 5 sólo si la 4ª y la 5ª son de un Aliado o del taller de
@@ -65,9 +65,16 @@ cabecera · la extensión sólo con confirmación de la persona.
 
 ### 6. Límite de 500 por envío
 
-- [ ] Aceptar más de 500 `userIds` por envío, partiendo en lotes del lado del backend (o subir el
+- [x] Aceptar más de 500 `userIds` por envío, partiendo en lotes del lado del backend (o subir el
   tope si el proveedor de push lo permite). El panel ya manda el `broadcastId` como clave de
   idempotencia: cada lote tiene que respetarla para que un reintento no duplique.
+  **Resuelto en el backend el 2026-12-08 (rama `feat/notifications-async-broadcast`, pendiente de
+  deploy):** `POST /notifications/broadcast` acepta 1..10.000 ids y contesta **202** (antes 204);
+  un job de BullMQ crea las notificaciones en lotes de 500, idempotente por `broadcastId`. Un
+  usuario inexistente ya no tira el lote (se saltea). Nuevo `GET /notifications/broadcast/:id`
+  con `status` (`pending | processing | completed | failed`), `requestedCount`, `createdCount`,
+  `skippedCount` y `completedAt`. La entrega sigue a ~500 push/minuto. El panel ya lo usa
+  (`BroadcastComposer` sondea el GET) y tolera el backend viejo hasta el deploy.
 
 ### 7. Efecto de cada envío (lo único que falta)
 

@@ -1,4 +1,5 @@
 import { toWhatsAppAR } from '~/lib/whatsapp-ar'
+import { directContactPartnerNames, dueMilestone, milestoneSent, type QuoteDirectContact } from '~/lib/quote-direct-contact'
 
 /**
  * Seguimiento de pedidos (`/leads/pedidos/seguimiento`) — el porteo al admin del
@@ -48,6 +49,13 @@ export interface FollowupOrder {
   /** El envío guardado de este pedido (041). */
   sentAt: string | null
   sentByName: string | null
+  /**
+   * Contacto directo (054): talleres y fecha. Entra al seguimiento a los 3, 7 y
+   * 14 días del contacto (antes, no aparece), y cada hito vuelve a pedir el envío.
+   */
+  directContact?: QuoteDirectContact | null
+  /** El hito vigente (3, 7 o 14) de un contacto directo; lo calcula `buildFollowupContacts`. */
+  directMilestone?: number | null
 }
 
 export type FollowupGroup = 'prop' | 'sin' | 'f0'
@@ -133,7 +141,10 @@ function joinY(arr: Array<string>): string {
   return a.slice(0, -1).join(', ') + ' y ' + a[a.length - 1]
 }
 
-export const talleres = (p: FollowupOrder) => p.proposals.map((x) => x.name.trim().replace(/[.]+$/, '')).filter(Boolean)
+export const talleres = (p: FollowupOrder) =>
+  (p.proposals.length > 0 ? p.proposals.map((x) => x.name) : (p.directContact?.partners ?? []).map((x) => x.name))
+    .map((x) => x.trim().replace(/[.]+$/, ''))
+    .filter(Boolean)
 
 /** Días entre dos `YYYY-MM-DD`, sin `Date` local (la pantalla es SSR). */
 export function daysBetween(from: string, to: string): number {
@@ -174,6 +185,11 @@ export function buildFollowupMessage(c: Pick<FollowupContact, 'nombre' | 'pedido
   const qtxt = q ? `: ${q}` : ''
   if (c.group === 'f0')
     return `${hola} ${yo} Hace un tiempo nos pediste ayuda con ${ref}${qtxt}. ¿Lo pudiste resolver? Me sirve mucho saber cómo terminó para mejorar el servicio.`
+  if (p.directContact && p.directContact.partners.length > 0) {
+    const ts = directContactPartnerNames(p.directContact).replace(/[.]+$/, '')
+    const uno = p.directContact.partners.length === 1
+    return `${hola} ${yo} Te escribo por ${ref}${qtxt}. Te habíamos pasado el contacto de ${ts}. ¿Pudiste hacerlo con ${uno ? 'ellos' : 'alguno de ellos'}? Contame si lo hiciste con ${uno ? 'ellos' : 'alguno'}, con otro mecánico o si todavía está pendiente.`
+  }
   if (p.proposals.length > 0) {
     const ts = talleres(p)
     if (p.elegido)
@@ -200,7 +216,7 @@ export const FOLLOWUP_QUICK_REPLIES: ReadonlyArray<{ when: string; admin: string
 
 // ── Agrupado ────────────────────────────────────────────────────────────────
 
-function phoneKey(tel: string | null): { key: string; wa: string | null } | null {
+export function phoneKey(tel: string | null): { key: string; wa: string | null } | null {
   if (!tel) return null
   const wa = toWhatsAppAR(tel)
   if (wa.ok) return { key: wa.digits, wa: wa.digits }
@@ -210,8 +226,15 @@ function phoneKey(tel: string | null): { key: string; wa: string | null } | null
 
 export function buildFollowupContacts(rows: ReadonlyArray<FollowupOrder>, today: string): Array<FollowupContact> {
   const map = new Map<string, { key: string; wa: string | null; nombre: string | null; pedidos: Array<FollowupOrder> }>()
-  for (const r of rows) {
-    if (/^perfecto estado\.?$/i.test(String(r.descr ?? '').trim())) continue
+  for (const raw of rows) {
+    if (/^perfecto estado\.?$/i.test(String(raw.descr ?? '').trim())) continue
+    // Contacto directo: recién a los 3 días del contacto, y el envío vale por hito.
+    let r = raw
+    if (raw.directContact) {
+      const m = dueMilestone(raw.directContact.contactedOn, today)
+      if (m === null) continue
+      r = { ...raw, directMilestone: m, sentAt: milestoneSent(raw.directContact.contactedOn, m, raw.sentAt) ? raw.sentAt : null }
+    }
     const k = phoneKey(r.tel)
     if (!k) continue
     const c = map.get(k.key) ?? { key: k.key, wa: k.wa, nombre: null, pedidos: [] }
@@ -222,7 +245,7 @@ export function buildFollowupContacts(rows: ReadonlyArray<FollowupOrder>, today:
   const out: Array<FollowupContact> = [...map.values()].map((c) => {
     c.pedidos.sort((a, b) => b.fecha.localeCompare(a.fecha) || b.n - a.n)
     const ps = c.pedidos
-    const group: FollowupGroup = ps.some((p) => p.proposals.length > 0 && !p.outcome)
+    const group: FollowupGroup = ps.some((p) => (p.proposals.length > 0 || (p.directContact?.partners.length ?? 0) > 0) && !p.outcome)
       ? 'prop'
       : ps.some((p) => !p.outcome)
         ? 'sin'
@@ -256,4 +279,23 @@ export function matchesFollowupSearch(c: FollowupContact, q: string): boolean {
     .join(' ')
     .toLowerCase()
   return hay.includes(s)
+}
+
+/**
+ * Personas a las que se les escribió (por teléfono normalizado) y cuántas de
+ * ellas ya no están en la lista: les cargaron el resultado de todos sus pedidos.
+ */
+export function followupWrittenStats(
+  sentPhones: ReadonlyArray<string>,
+  contacts: ReadonlyArray<Pick<FollowupContact, 'key'>>,
+): { written: number; resolved: number } {
+  const keys = new Set<string>()
+  for (const t of sentPhones) {
+    const k = phoneKey(t)
+    if (k) keys.add(k.key)
+  }
+  const inList = new Set(contacts.map((c) => c.key))
+  let resolved = 0
+  for (const k of keys) if (!inList.has(k)) resolved++
+  return { written: keys.size, resolved }
 }
