@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { multiSelectParam, normalizeForMatch } from '~/lib/catalog'
+import { MAX_CATEGORY_SLUGS, multiSelectParam, normalizeForMatch } from '~/lib/catalog'
 import type { ChasisAgency } from '~/lib/chasis-agencies'
 
 /**
@@ -530,7 +530,7 @@ const prospectFieldsSchema = z.object({
   phone: text(60),
   locality: text(200),
   shortNote: text(280),
-  categorySlugs: z.array(z.string().max(80)).max(20),
+  categorySlugs: z.array(z.string().max(80)).max(MAX_CATEGORY_SLUGS),
   originSlug: z.string().min(1).max(60),
   status: z.enum(PROSPECT_STATUSES),
   ownerId: z.uuid().nullable(),

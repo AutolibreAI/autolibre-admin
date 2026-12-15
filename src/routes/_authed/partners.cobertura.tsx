@@ -47,6 +47,7 @@ import type {
   RubroFilter,
   ZoneStats,
 } from '~/lib/coverage-map'
+import { MAX_CATEGORY_SLUGS } from '~/lib/catalog'
 import { formatInt } from '~/lib/format'
 import { cn } from '~/lib/utils'
 
@@ -98,11 +99,13 @@ export const Route = createFileRoute('/_authed/partners/cobertura')({
       getPartnerCoverageBoard({ signal }),
     ])
 
-    // El validador de candidatos acepta hasta 16 categorías por llamada: si el
-    // catálogo crece, se pide por tandas y se junta por id.
+    // El validador de candidatos acepta hasta `MAX_CATEGORY_SLUGS` categorías por
+    // llamada: si el catálogo lo pasa, se pide por tandas y se junta por id.
     const slugs = catalog.map((f) => f.slug)
     const chunks: Array<Array<string>> = []
-    for (let i = 0; i < slugs.length; i += 16) chunks.push(slugs.slice(i, i + 16))
+    for (let i = 0; i < slugs.length; i += MAX_CATEGORY_SLUGS) {
+      chunks.push(slugs.slice(i, i + MAX_CATEGORY_SLUGS))
+    }
     const batches = await Promise.all(
       chunks.map((categorySlugs) =>
         listPartnerCandidatesFn({ data: { categorySlugs, lat: null, lng: null }, signal }),

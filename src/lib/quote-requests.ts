@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { directContactInputSchema, type QuoteDirectContact } from '~/lib/quote-direct-contact'
 import { canonicalWhatsAppDigits } from '~/lib/partners'
-import { multiSelectParam } from '~/lib/catalog'
+import { MAX_CATEGORY_SLUGS, multiSelectParam } from '~/lib/catalog'
 import { QUOTE_SOURCE_GROUPS } from '~/lib/quote-source'
 import type { GrowthUnit } from '~/lib/ops'
 
@@ -462,7 +462,7 @@ export type QuoteRequestDetailSearch = z.infer<typeof quoteRequestDetailSearchSc
  */
 export const setQuoteRequestRubrosSchema = z.object({
   quoteRequestId: z.uuid(),
-  categorySlugs: z.array(z.string().trim().min(1).max(60)).max(16),
+  categorySlugs: z.array(z.string().trim().min(1).max(60)).max(MAX_CATEGORY_SLUGS),
   auditNote: z.string().trim().max(500).optional(),
 })
 export type SetQuoteRequestRubrosInput = z.infer<typeof setQuoteRequestRubrosSchema>

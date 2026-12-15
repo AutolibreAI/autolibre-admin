@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { MAX_CATEGORY_SLUGS } from '~/lib/catalog'
 import { applicationSourcerParam, type SourcerRef } from '~/lib/team'
 
 /**
@@ -297,7 +298,7 @@ export const listPartnerCandidatesSchema = z
      * Uno o más rubros — desde la 016 el candidato correcto es el que cubre
      * el MÁXIMO de rubros que el pedido pide, no sólo uno.
      */
-    categorySlugs: z.array(z.string().trim().min(1).max(60)).min(1).max(16),
+    categorySlugs: z.array(z.string().trim().min(1).max(60)).min(1).max(MAX_CATEGORY_SLUGS),
     /** El punto del PEDIDO. Las dos viajan juntas o ninguna, igual que `setPartnerLocationSchema`. */
     lat: z.number().min(-90).max(90).nullable(),
     lng: z.number().min(-180).max(180).nullable(),

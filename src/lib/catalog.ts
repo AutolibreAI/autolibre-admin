@@ -14,6 +14,13 @@ import { z } from 'zod'
  * las dos al LEER lo ya escrito, que es otra cosa: ver `expandDeclaredSlugs`.
  */
 
+/**
+ * Tope de rubros (`service_categories`) en un payload. Es una cota de
+ * seguridad, NO el tamaño del catálogo, que crece: con 16 (los que había al
+ * escribirlo) un pedido con 17 rubros tiraba la ficha entera.
+ */
+export const MAX_CATEGORY_SLUGS = 200
+
 export interface ServiceItem {
   id: string
   slug: string
