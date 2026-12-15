@@ -104,6 +104,7 @@ const SERVICE_RUBRO: Record<string, CoverageRubro> = {
   Baterías: 'electricidad',
   'Batería a domicilio': 'electricidad',
   'Chapa y pintura': 'chapa',
+  Sacabollos: 'chapa',
   'Plásticos y paragolpes': 'chapa',
   'Parabrisas y cristales': 'chapa',
   'Cerraduras y aberturas': 'chapa',
