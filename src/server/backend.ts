@@ -10,6 +10,12 @@ import '@tanstack/react-start/server-only'
 
 import { auth } from '@clerk/tanstack-react-start/server'
 import { issuedClaimCodeSchema, type IssuedClaimCode } from '~/lib/partner-claim-codes'
+import {
+  SEAL_CODES_UNCERTAIN,
+  generatedSealCodesSchema,
+  type GenerateSealCodesInput,
+  type GeneratedSealCodes,
+} from '~/lib/partner-seals'
 import { QUOTE_LOCATION_ERROR, type QuoteLocation } from '~/lib/quote-location'
 import { QUOTE_SERVICES_ERROR } from '~/lib/quote-services'
 import {
@@ -1252,6 +1258,49 @@ export async function issuePartnerClaimCode(partnerId: string): Promise<IssuedCl
   }
   const parsed = issuedClaimCodeSchema.safeParse(body)
   if (!parsed.success || parsed.data.partnerId !== partnerId) throw new Error('CLAIM_CODE_BAD_RESPONSE')
+  return parsed.data
+}
+
+// ── Códigos de un sello (0178) ───────────────────────────────────────────────
+
+/** Fallas de red ANTES de que la request salga: seguro que el backend no hizo nada. */
+const NEVER_SENT_CODES = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT'])
+
+/**
+ * Genera una tanda de códigos de un sello (`POST /admin/seal-codes`,
+ * `AdminGuard`, cuerpo `{ sealSlug, quantity }` y NADA más).
+ *
+ * **No es idempotente**: repetirlo crea otra tanda, y los códigos no se pueden
+ * anular. Por eso un timeout, una conexión cortada a mitad de camino o un 2xx
+ * ilegible salen como `SEAL_CODES_UNCERTAIN`, distinto de "no se llegó al
+ * backend". Un 5xx también es incierto (puede haber insertado una parte): lo
+ * decide `readableSealCodesError` por el status.
+ *
+ * Los códigos son al portador: no se loguean, y el `ZodError` se descarta
+ * porque su mensaje podría traer lo recibido. → `.claude/rules/partner-seals.md`
+ */
+export async function generateSealCodes(input: GenerateSealCodesInput): Promise<GeneratedSealCodes> {
+  const token = await bearerToken()
+  const base = baseUrl()
+  let response: Response
+  try {
+    response = await fetch(`${base}/admin/seal-codes`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ sealSlug: input.sealSlug, quantity: input.quantity }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
+    })
+  } catch (cause) {
+    const code = cause instanceof Error ? (cause.cause as { code?: unknown } | undefined)?.code : undefined
+    if (typeof code === 'string' && NEVER_SENT_CODES.has(code)) throw new Error(`BACKEND_UNREACHABLE:${base}`)
+    throw new Error(SEAL_CODES_UNCERTAIN)
+  }
+  if (!response.ok) throw await backendError(response, 'Generar los códigos', { detailed: true })
+
+  const body: unknown = await response.json().catch(() => null)
+  const parsed = generatedSealCodesSchema.safeParse(body)
+  if (!parsed.success) throw new Error(SEAL_CODES_UNCERTAIN)
   return parsed.data
 }
 

@@ -3,6 +3,7 @@ import { Link, createFileRoute, notFound, useRouter } from '@tanstack/react-rout
 import { ArrowLeft, EyeOff, Lightbulb } from 'lucide-react'
 import { editPartnerServicesFn, getPartnerServicesView } from '~/fn/partners'
 import { listPartnerClaimCodesFn, listPartnerMembersFn } from '~/fn/partner-members'
+import { listPartnerSealsFn } from '~/fn/partner-seals'
 import { getReferralRedemptionsFn } from '~/fn/partner-referrals'
 import { ReferralRedemptions } from '~/components/ReferralRedemptions'
 import { listSubscriptionHistoryFn } from '~/fn/partner-plans'
@@ -27,7 +28,7 @@ import type { PartnerServicesView, ServiceItem } from '~/lib/catalog'
 export const Route = createFileRoute('/_authed/partners/$partnerId')({
   loader: async ({ params, abortController }) => {
     const signal = abortController.signal
-    const [view, members, claimCodes, subscriptions, sourcer, freePlanNotice, packages, referrals] = await Promise.all([
+    const [view, members, claimCodes, subscriptions, sourcer, freePlanNotice, packages, referrals, seals] = await Promise.all([
       getPartnerServicesView({ data: params, signal }).catch((cause: unknown) => {
         if (cause instanceof Error && cause.message.startsWith('NOT_FOUND:')) return null
         throw cause
@@ -47,10 +48,12 @@ export const Route = createFileRoute('/_authed/partners/$partnerId')({
       getPackagesViewFn({ data: params, signal }).catch(() => ({ available: false as const })),
       // Taller de cabecera: sus códigos y quién los canjeó. Si falla, la tarjeta no se muestra.
       getReferralRedemptionsFn({ data: { partnerId: params.partnerId }, signal }).catch(() => null),
+      // Sellos (0178 del backend). Sin la 0178: `{ available: false }`; si la lectura falla, `null` y la tarjeta lo dice.
+      listPartnerSealsFn({ data: { partnerId: params.partnerId }, signal }).catch(() => null),
     ])
 
     if (!view) throw notFound()
-    return { ...view, members, claimCodes, subscriptions, sourcer, freePlanNotice, packages, referrals }
+    return { ...view, members, claimCodes, subscriptions, sourcer, freePlanNotice, packages, referrals, seals }
   },
 
   head: ({ loaderData }) => ({
@@ -70,7 +73,6 @@ export const Route = createFileRoute('/_authed/partners/$partnerId')({
  */
 function PartnerServicesEditor() {
   const view = Route.useLoaderData()
-  const { user } = Route.useRouteContext()
   const router = useRouter()
 
   const initial = useMemo(
@@ -196,8 +198,8 @@ function PartnerServicesEditor() {
         </Card>
       ) : null}
 
-      {/* Sellos: Aliado es real (tier); redes y aseguradoras, de ejemplo. */}
-      <PartnerSealsCard partnerId={view.partner.id} tier={view.partner.tier} actorEmail={user.email} />
+      {/* Sellos (0178) y Aliado (tier). Sólo lectura. */}
+      <PartnerSealsCard tier={view.partner.tier} result={view.seals} />
 
       {/* Quién opera el taller desde la app (partner_members, 0141). Lee por SQL, revoca por HTTP. */}
       <PartnerMembersCard

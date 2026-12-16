@@ -591,6 +591,13 @@ plan); "Pedidos: 'Contraté / No contraté'…" (confirmaciones, disputas, motiv
 
 ## Sellos y validaciones de proveedores (Aliado, redes, aseguradoras) + filtro en catálogo
 
+> **Vigencia (2026-12-16): esta sección quedó vieja.** Los sellos son reales desde AUT-149 (migración
+> 0178 del backend), con códigos de un solo uso: Partners › Sellos genera y lista los códigos, y la
+> ficha muestra los sellos de sólo lectura (`.claude/rules/partner-seals.md`). El mock, el importador de
+> CSV, y asignar / verificar / revocar ya no existen en el panel. De las necesidades de abajo, las tablas
+> `seals` y `partner_seals` quedaron reemplazadas por las de la 0178; el resto (tipos, vencimientos,
+> `partners.cuit`, asignar, revocar, importar, filtro) está en pausa. Aliado sigue igual (`tier`).
+
 **Estado del front:** Hecho contra mock (Aliado y el cruce son reales; los sellos de redes y
 aseguradoras, de ejemplo).
 

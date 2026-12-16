@@ -201,7 +201,7 @@ export const findPhoneMatchesFn = createServerFn({ method: 'POST' })
   .middleware([adminMiddleware])
   .validator(phoneLookupSchema)
   .handler(async ({ data }): Promise<PhoneMatches> => {
-    // Lo usa también `/partners/sellos`: sólo necesita la 024.
+    // Sólo necesita la 024.
     if (!(await partnerProspectsAvailable())) throw new Error(PROSPECTS_UNAVAILABLE)
     return findPhoneMatches(data.phones)
   })

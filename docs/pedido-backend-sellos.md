@@ -1,5 +1,16 @@
 # Pedido al backend: sellos de proveedores (2026-11-03)
 
+> **Vigencia (2026-12-16): este pedido quedó reemplazado en parte.** El backend sumó los sellos con
+> otro modelo (AUT-149, migración 0178): `seals` (`slug`, `name`, `code_prefix`), `seal_codes` (códigos
+> de un solo uso) y `partner_seals` (`source`: `code | admin`, `seal_code_id`, `granted_at`). El panel ya
+> los usa: ver `.claude/rules/partner-seals.md`.
+>
+> - **Reemplazado**: las tablas `seals` y `partner_seals` de «Qué falta», y todo «Qué hay hoy» (el mock
+>   de redes y aseguradoras y el importador de CSV se sacaron del panel).
+> - **Sin hacer y en pausa** («Sellos completos con filtro»): tipos de sello, estados
+>   pendiente/verificado, vencimientos, asignar y revocar a mano, importar el listado de una red,
+>   `partners.cuit` y el filtro del catálogo. Si se retoma, hay que rehacer el pedido sobre la 0178.
+
 De: panel de administración (`autolibre-admin`). Para: Ramiro (backend hex).
 
 Tarjeta: [Sellos de proveedores](https://trello.com/c/QcG4ngc8).

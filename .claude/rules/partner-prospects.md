@@ -175,8 +175,8 @@ anterior)"). Al 2026-11-11 los 890 de producción estaban todos en `pending`.
 **Sin la 030, Comercial no muestra nada y dice qué falta**
 (`comercialAvailability`, `ProspectsUnavailable missing="030"`): mezclar dos
 embudos en una pantalla es peor que no tenerla. Partners › Propuestas
-(`listPartnerLastContacts`) y Sellos (`findPhoneMatches`) sólo leen columnas de
-la 024 y siguen con `partnerProspectsAvailable`.
+(`listPartnerLastContacts`) y `findPhoneMatches` sólo leen columnas de la 024 y
+siguen con `partnerProspectsAvailable`.
 
 ### "Verificado" es derivado
 

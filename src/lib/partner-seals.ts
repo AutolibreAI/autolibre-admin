@@ -1,330 +1,304 @@
-import { normalizeForMatch } from '~/lib/catalog'
-import { normalizeArPhone } from '~/lib/partner-prospects'
+import { z } from 'zod'
 
 /**
- * Sellos y validaciones de proveedores (Aliado, redes, aseguradoras).
+ * Sellos de partners — `public.seals`, `seal_codes` y `partner_seals`,
+ * migración 0178 del backend. Hoy hay uno: «Equipado por Autodiagnóstico»
+ * (AUT-149), con códigos de un solo uso (`ADX-XXXX-XXXX`) que el aliado reparte
+ * impresos.
  *
- * Tarjeta "Sellos y validaciones de proveedores (Aliado, redes, aseguradoras) +
- * filtro en catálogo". Lo único REAL hoy es Aliado = `partners.tier =
- * 'founding'`, que se edita en la tarjeta Perfil de la ficha. El catálogo de
- * sellos y los sellos asignados no existen en la base: viven en
- * `~/mocks/partner-seals` hasta que existan `seals` + `partner_seals`.
+ * Lee por SQL (`~/server/partner-seals.repo`), genera SÓLO por HTTP
+ * (`POST /admin/seal-codes`, `~/server/backend`). El backend no tiene cómo
+ * otorgar o quitar un sello a mano, crear sellos ni anular códigos: la UI no lo
+ * ofrece.
  *
- * Todo lo de este archivo es determinístico: el estado de un sello y el cruce
- * de un CSV de red contra los proveedores salen de reglas fijas, nunca de un
- * "parecido".
+ * Un código es al portador: no va a un log ni a un mensaje de error. A
+ * diferencia del código para reclamar un taller, la base lo guarda en claro y
+ * se puede volver a ver en la lista. → `.claude/rules/partner-seals.md`
+ *
+ * Client-safe y sin imports de `~/`: lo prueba `node --test` directo.
  */
 
-export const SEAL_KINDS = ['alliance', 'network', 'insurer'] as const
-export type SealKind = (typeof SEAL_KINDS)[number]
+/** Sin la 0178 en la base: la pantalla y la ficha lo dicen. */
+export const PARTNER_SEALS_UNAVAILABLE = 'PARTNER_SEALS_UNAVAILABLE'
+/**
+ * No se sabe si la tanda se creó (timeout, conexión cortada, 2xx ilegible).
+ * El POST no es idempotente: repetirlo a ciegas puede duplicar la tanda.
+ */
+export const SEAL_CODES_UNCERTAIN = 'SEAL_CODES_UNCERTAIN'
 
-export const SEAL_KIND_LABELS: Record<SealKind, string> = {
-  alliance: 'Alianza',
-  network: 'Red',
-  insurer: 'Aseguradora',
+// ── Estado de un código ─────────────────────────────────────────────────────
+
+/** Derivado en SQL (`SEAL_CODE_STATE_SQL` del repo); no hay columna. */
+export const SEAL_CODE_STATES = ['free', 'reserved', 'redeemed', 'consumed'] as const
+export type SealCodeState = (typeof SEAL_CODE_STATES)[number]
+
+export const SEAL_CODE_STATE_LABELS: Record<SealCodeState, string> = {
+  free: 'Libre',
+  reserved: 'Reservado, espera aprobación',
+  redeemed: 'Canjeado',
+  consumed: 'Consumido (solicitud descartada)',
 }
 
-/** Un sello del catálogo (`seals`). */
+export const SEAL_CODE_FILTERS = ['all', ...SEAL_CODE_STATES] as const
+export type SealCodeFilter = (typeof SEAL_CODE_FILTERS)[number]
+
+export const SEAL_CODE_FILTER_LABELS: Record<SealCodeFilter, string> = {
+  all: 'Todos',
+  free: 'Libres',
+  reserved: 'Reservados',
+  redeemed: 'Canjeados',
+  consumed: 'Consumidos',
+}
+
+// ── Cómo llegó el sello al taller ───────────────────────────────────────────
+
+/**
+ * `registration`: cargó el código al registrarse y se canjeó al aprobar la
+ * solicitud. `profile`: lo canjeó desde el perfil. `admin`: sin código
+ * (`partner_seals.source = 'admin'`; hoy el backend no tiene cómo hacerlo).
+ */
+export type SealOrigin = 'registration' | 'profile' | 'admin'
+
+export const SEAL_ORIGIN_LABELS: Record<SealOrigin, string> = {
+  registration: 'Código cargado al registrarse',
+  profile: 'Código canjeado desde el perfil',
+  admin: 'Otorgado por el equipo',
+}
+
+/** Un origen que el panel no conoce se muestra crudo. */
+export const sealOriginLabel = (origin: string): string =>
+  (SEAL_ORIGIN_LABELS as Record<string, string>)[origin] ?? origin
+
+// ── Lo que viaja ────────────────────────────────────────────────────────────
+
 export interface Seal {
   id: string
   slug: string
   name: string
-  kind: SealKind
-  /** Si la validación vence (una red que se renueva por año, una aseguradora). */
-  requiresExpiry: boolean
 }
 
-/** Lo que se GUARDA. `expired` no se guarda: se deduce del reloj. */
-export const STORED_SEAL_STATUSES = ['pending', 'verified', 'revoked'] as const
-export type StoredSealStatus = (typeof STORED_SEAL_STATUSES)[number]
-
-/** Lo que se MUESTRA. */
-export type SealState = 'pending' | 'verified' | 'expired' | 'revoked'
-
-export const SEAL_STATE_LABELS: Record<SealState, string> = {
-  pending: 'Pendiente',
-  verified: 'Verificado',
-  expired: 'Vencido',
-  revoked: 'Revocado',
+/** Todos los códigos del sello, SIN los filtros. `free + reserved + redeemed + consumed = total`. */
+export interface SealSummary {
+  total: number
+  free: number
+  reserved: number
+  redeemed: number
+  consumed: number
+  partners: number
 }
 
-/** Verde sólo para lo verificado; vencido en rojo, pendiente en ámbar. */
-export const SEAL_STATE_CLASSES: Record<SealState, string> = {
-  pending: 'border-status-yellow/40 bg-status-yellow-bg text-status-yellow',
-  verified: 'border-status-green/30 bg-status-green-bg text-status-green',
-  expired: 'border-status-red/30 bg-status-red-bg text-status-red',
-  revoked: 'border-border bg-secondary text-muted-foreground',
-}
-
-/** Un sello asignado a un proveedor (`partner_seals`). */
-export interface PartnerSeal {
+export interface SealCodeRow {
   id: string
+  code: string
+  state: SealCodeState
+  createdAt: string
+  /** `null` = el admin que lo generó se borró (FK `ON DELETE SET NULL`). */
+  createdByEmail: string | null
+  applicationId: string | null
+  applicationName: string | null
+  reservedAt: string | null
+  partnerId: string | null
+  partnerName: string | null
+  redeemedAt: string | null
+  /** Sólo con `redeemedAt`. */
+  origin: 'registration' | 'profile' | null
+  /** Con origen `registration` es SIEMPRE null (lo canjea la aprobación): no es "usuario borrado". */
+  redeemedByEmail: string | null
+}
+
+export interface SealedPartner {
   partnerId: string
-  sealId: string
-  status: StoredSealStatus
-  /** De dónde salió: "CSV red-x 2026-10", "Póliza vista", "Llamada". Texto libre. */
-  source: string
-  verifiedAt: string | null
-  /** `YYYY-MM-DD`. Obligatorio si el sello `requiresExpiry`. */
-  expiresAt: string | null
+  partnerName: string
   grantedAt: string
-  grantedBy: string
-  revokedAt: string | null
+  origin: string
 }
 
-/** `YYYY-MM-DD` de hoy en Buenos Aires, para comparar con `expiresAt`. */
-export function todayBuenosAires(now: Date = new Date()): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'America/Argentina/Buenos_Aires',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(now)
-}
-
-/**
- * El estado que se muestra. Revocado gana; un verificado con vencimiento
- * anterior a hoy es vencido; un pendiente sigue pendiente aunque tenga fecha
- * (todavía no se validó nada que pueda vencer).
- */
-export function sealState(seal: Pick<PartnerSeal, 'status' | 'expiresAt'>, today: string): SealState {
-  if (seal.status === 'revoked') return 'revoked'
-  if (seal.status === 'pending') return 'pending'
-  if (seal.expiresAt && seal.expiresAt < today) return 'expired'
-  return 'verified'
-}
-
-/** Días hasta que vence (negativo = vencido hace N). `null` sin vencimiento. */
-export function daysToExpiry(expiresAt: string | null, today: string): number | null {
-  if (!expiresAt) return null
-  const ms = Date.parse(`${expiresAt}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)
-  return Math.round(ms / 86_400_000)
-}
-
-/** Avisa en la ficha cuando un verificado vence dentro de este plazo. */
-export const SEAL_EXPIRY_WARN_DAYS = 30
-
-/** Lo que el formulario de asignar valida, igual que lo validaría el backend. */
-export function validateSealGrant(
-  seal: Seal | undefined,
-  input: { status: StoredSealStatus; source: string; expiresAt: string },
-  today: string,
-): string | null {
-  if (!seal) return 'Elegí un sello.'
-  if (input.status === 'revoked') return 'Un sello se asigna pendiente o verificado.'
-  if (input.source.trim() === '') return 'Decí de dónde sale (CSV de la red, póliza vista, llamada…).'
-  if (input.expiresAt !== '' && !/^\d{4}-\d{2}-\d{2}$/.test(input.expiresAt)) return 'La fecha de vencimiento no es válida.'
-  if (seal.requiresExpiry && input.expiresAt === '') return `«${seal.name}» vence: cargá hasta cuándo vale.`
-  if (input.status === 'verified' && input.expiresAt !== '' && input.expiresAt < today)
-    return 'No se puede verificar un sello que ya venció.'
-  return null
-}
-
-// ── Importar el CSV de una red ──────────────────────────────────────────────
-
-/** Por qué clave se cruzó una fila con un proveedor, en orden de confianza. */
-export const MATCH_KEYS = ['phone', 'cuit', 'address', 'name'] as const
-export type MatchKey = (typeof MATCH_KEYS)[number]
-
-export const MATCH_KEY_LABELS: Record<MatchKey, string> = {
-  phone: 'Teléfono',
-  cuit: 'CUIT',
-  address: 'Dirección',
-  name: 'Nombre exacto',
-}
-
-export const SEAL_CSV_COLUMNS = ['name', 'phone', 'cuit', 'address', 'expiresAt'] as const
-export type SealCsvColumn = (typeof SEAL_CSV_COLUMNS)[number]
-
-export const SEAL_CSV_COLUMN_LABELS: Record<SealCsvColumn, string> = {
-  name: 'Nombre',
-  phone: 'Teléfono',
-  cuit: 'CUIT',
-  address: 'Dirección',
-  expiresAt: 'Vence',
-}
-
-const SEAL_HEADER_ALIASES: Record<SealCsvColumn, ReadonlyArray<string>> = {
-  // Ya normalizados con `normalizeForMatch`.
-  name: ['nombre', 'name', 'razon-social', 'prestador', 'proveedor', 'taller', 'comercio', 'fantasia', 'nombre-de-fantasia'],
-  phone: ['telefono', 'tel', 'phone', 'whatsapp', 'celular', 'cel', 'movil'],
-  cuit: ['cuit', 'cuil', 'cuit-cuil', 'nro-cuit'],
-  address: ['direccion', 'domicilio', 'address', 'calle', 'ubicacion'],
-  expiresAt: ['vence', 'vencimiento', 'vigencia', 'vigente-hasta', 'hasta', 'expira'],
-}
-
-export function detectSealCsvColumns(header: ReadonlyArray<string>): Record<SealCsvColumn, number | null> {
-  const norm = header.map((h) => normalizeForMatch(h))
-  const out = {} as Record<SealCsvColumn, number | null>
-  for (const col of SEAL_CSV_COLUMNS) {
-    const aliases = SEAL_HEADER_ALIASES[col]
-    const exact = norm.findIndex((h) => aliases.includes(h))
-    const partial = exact >= 0 ? exact : norm.findIndex((h) => aliases.some((a) => h.startsWith(a)))
-    out[col] = partial >= 0 ? partial : null
-  }
-  return out
-}
-
-/** CUIT: 11 dígitos, sin guiones. Otra cosa no se cruza. */
-export function normalizeCuit(raw: string | null | undefined): string | null {
-  const d = (raw ?? '').replace(/[^0-9]/g, '')
-  return /^[0-9]{11}$/.test(d) ? d : null
-}
-
-/**
- * Dirección comparable: `normalizeForMatch` + abreviaturas fijas. Sólo
- * IGUALDAD de este texto cuenta como cruce: "Av. Rivadavia 1234" y "Avenida
- * Rivadavia 1234" se cruzan; "Rivadavia 1234, CABA" y "Rivadavia 1234" NO.
- * Exige altura (algún dígito): una calle sola no identifica a nadie.
- */
-export function normalizeAddress(raw: string | null | undefined): string | null {
-  let v = normalizeForMatch(raw ?? '')
-  if (v === '' || !/[0-9]/.test(v)) return null
-  const swaps: ReadonlyArray<[RegExp, string]> = [
-    [/(^|-)avenida(-|$)/g, '$1av$2'],
-    [/(^|-)avda(-|$)/g, '$1av$2'],
-    [/(^|-)general(-|$)/g, '$1gral$2'],
-    [/(^|-)doctor(-|$)/g, '$1dr$2'],
-    [/(^|-)numero(-|$)/g, '$1$2'],
-    [/(^|-)nro(-|$)/g, '$1$2'],
-    [/(^|-)n(-|$)/g, '$1$2'],
-  ]
-  for (const [re, to] of swaps) {
-    // Dos pasadas: un reemplazo consume el guion que necesita el siguiente.
-    v = v.replace(re, to).replace(re, to)
-  }
-  return v.replace(/-+/g, '-').replace(/^-|-$/g, '')
-}
-
-/** Nombre comparable: `normalizeForMatch`, nada más. Sin parecidos. */
-export function normalizeName(raw: string | null | undefined): string | null {
-  const v = normalizeForMatch(raw ?? '')
-  return v === '' ? null : v
-}
-
-/** Lo mínimo de un proveedor para cruzar. Cada campo `null` = no hay dato. */
-export interface SealMatchPartner {
-  id: string
+export interface PartnerSeal {
+  sealId: string
   name: string
-  status: string
-  phoneDigits: string | null
-  /** `partners.cuit` no existe: hoy es siempre `null`. */
-  cuit: string | null
-  /** `null` si no se pidió la ficha de cada proveedor (cruce por dirección apagado). */
-  address: string | null
+  grantedAt: string
+  origin: string
+  code: string | null
 }
 
-export interface SealCsvRow {
-  index: number
-  name: string
-  phone: string
-  cuit: string
-  address: string
-  expiresAt: string
+/** Filas en pantalla. El CSV no tiene tope: se pide por tandas. */
+export const SEAL_CODES_PAGE_LIMIT = 500
+export const SEAL_CODES_EXPORT_CHUNK = 2000
+
+export type SealsOverview =
+  | { available: false }
+  | { available: true; seal: null }
+  | {
+      available: true
+      seal: Seal
+      seals: Array<Seal>
+      summary: SealSummary
+      codes: Array<SealCodeRow>
+      /** Cuántos códigos pasan el filtro, aunque en pantalla entren menos. */
+      matched: number
+      partners: Array<SealedPartner>
+    }
+
+export type PartnerSealsResult = { available: false } | { available: true; seals: Array<PartnerSeal> }
+
+// ── Schemas ─────────────────────────────────────────────────────────────────
+
+const sealSlugSchema = z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/)
+
+/** Calificados por dominio (`notifications.md`); `q` es string en todas las rutas. */
+export const sealSearchSchema = z.object({
+  sealSlug: sealSlugSchema.optional().catch(undefined),
+  sealCodeStatus: z.enum(SEAL_CODE_FILTERS).optional().catch(undefined),
+  q: z.string().trim().max(60).optional().catch(undefined),
+})
+export type SealSearch = z.infer<typeof sealSearchSchema>
+
+export const exportSealCodesSchema = z.object({
+  sealSlug: sealSlugSchema,
+  sealCodeStatus: z.enum(SEAL_CODE_FILTERS).optional(),
+  q: z.string().trim().max(60).optional(),
+  /** Último código de la tanda anterior. */
+  after: z.string().max(20).optional(),
+})
+
+export const partnerSealsSchema = z.object({ partnerId: z.uuid() })
+
+export const MAX_SEAL_CODES_PER_BATCH = 1000
+
+export const sealQuantitySchema = z
+  .number()
+  .int('Tiene que ser un número entero.')
+  .min(1, 'Como mínimo, 1 código.')
+  .max(MAX_SEAL_CODES_PER_BATCH, `Como máximo, ${MAX_SEAL_CODES_PER_BATCH} códigos por tanda.`)
+
+/** `strictObject`: el backend rechaza con 400 cualquier campo de más. */
+export const generateSealCodesSchema = z.strictObject({ sealSlug: sealSlugSchema, quantity: sealQuantitySchema })
+export type GenerateSealCodesInput = z.infer<typeof generateSealCodesSchema>
+
+/** Lo tipeado → cantidad. Sólo dígitos: `1.5`, `1,5` y `1e3` no son una cantidad. */
+export function parseSealQuantity(raw: string): { ok: true; quantity: number } | { ok: false; error: string } {
+  const text = raw.trim()
+  if (text === '') return { ok: false, error: 'Escribí cuántos códigos querés generar.' }
+  if (!/^\d+$/.test(text)) return { ok: false, error: 'Tiene que ser un número entero.' }
+  const parsed = sealQuantitySchema.safeParse(Number(text))
+  return parsed.success
+    ? { ok: true, quantity: parsed.data }
+    : { ok: false, error: parsed.error.issues[0]?.message ?? 'Cantidad inválida.' }
 }
 
-export type SealRowVerdict =
-  /** Un solo proveedor, por una o más claves. */
-  | 'match'
-  /** Claves distintas apuntan a proveedores distintos: decide una persona. */
-  | 'conflict'
-  /** Una clave apunta a varios proveedores (dos sucursales con el mismo número). */
-  | 'ambiguous'
-  | 'none'
+/** Mismo formato que el CHECK de `seal_codes.code`. */
+export const SEAL_CODE_PATTERN = /^[A-Z]{3}-[2-9A-HJKMNP-TV-Z]{4}-[2-9A-HJKMNP-TV-Z]{4}$/
 
-export const SEAL_ROW_VERDICT_LABELS: Record<SealRowVerdict, string> = {
-  match: 'Cruza con un proveedor',
-  conflict: 'Las claves no coinciden',
-  ambiguous: 'Varios proveedores',
-  none: 'Sin cruce',
+/** El 201 del backend: los códigos van a la imprenta, así que se validan. */
+export const generatedSealCodesSchema = z.object({
+  seal: z.object({ slug: z.string(), name: z.string() }),
+  codes: z.array(z.string().regex(SEAL_CODE_PATTERN)).min(1),
+})
+export type GeneratedSealCodes = z.infer<typeof generatedSealCodesSchema>
+
+// ── Búsqueda ────────────────────────────────────────────────────────────────
+
+/** Igual que `SealCode.normalize` del backend: sin guiones ni espacios, en mayúsculas. */
+export const normalizeSealCodeSearch = (raw: string | undefined): string =>
+  (raw ?? '').replace(/[\s-]/g, '').toUpperCase()
+
+// ── CSV ─────────────────────────────────────────────────────────────────────
+
+type Cell = string | null
+
+export const GENERATED_CSV_HEADER = ['Código', 'Sello']
+export const generatedCsvRows = (result: GeneratedSealCodes): Array<Array<Cell>> =>
+  result.codes.map((code) => [code, result.seal.name])
+
+export const SEAL_CODES_CSV_HEADER = [
+  'Código',
+  'Estado',
+  'Generado',
+  'Generado por',
+  'Solicitud',
+  'Reservado',
+  'Taller',
+  'Canjeado',
+  'Cómo se canjeó',
+  'Canjeado por',
+]
+
+export const sealCodesCsvRows = (
+  rows: ReadonlyArray<SealCodeRow>,
+  formatDateTime: (iso: string) => string,
+): Array<Array<Cell>> =>
+  rows.map((r) => [
+    r.code,
+    SEAL_CODE_STATE_LABELS[r.state],
+    formatDateTime(r.createdAt),
+    r.createdByEmail ?? 'admin borrado',
+    r.applicationName,
+    r.reservedAt ? formatDateTime(r.reservedAt) : null,
+    r.partnerName,
+    r.redeemedAt ? formatDateTime(r.redeemedAt) : null,
+    r.origin ? SEAL_ORIGIN_LABELS[r.origin] : null,
+    redeemedByLabel(r),
+  ])
+
+/** Quién lo canjeó. Por el registro no hay persona: lo canjea la aprobación. */
+export function redeemedByLabel(r: Pick<SealCodeRow, 'origin' | 'redeemedByEmail'>): string | null {
+  if (r.origin !== 'profile') return null
+  return r.redeemedByEmail ?? 'usuario borrado'
 }
 
-export interface SealRowMatch {
-  row: SealCsvRow
-  verdict: SealRowVerdict
-  /** Cada proveedor candidato con las claves por las que cruzó. */
-  candidates: Array<{ partnerId: string; keys: Array<MatchKey> }>
-  /** Qué claves traía la fila (normalizadas y válidas). */
-  usableKeys: Array<MatchKey>
-  /** `YYYY-MM-DD` si la columna "vence" traía una fecha legible. */
-  expiresAt: string | null
+/** Más nuevos primero, desempate por código: el orden de la lista en pantalla. */
+export function compareSealCodes(
+  a: Pick<SealCodeRow, 'createdAt' | 'code'>,
+  b: Pick<SealCodeRow, 'createdAt' | 'code'>,
+): number {
+  if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? 1 : -1
+  return a.code < b.code ? -1 : a.code > b.code ? 1 : 0
 }
 
-/** `31/12/2026`, `2026-12-31` → `2026-12-31`. Otra cosa → `null`. */
-export function parseCsvDate(raw: string): string | null {
-  const v = raw.trim()
-  let m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v)
-  if (m) return `${m[1]}-${m[2]}-${m[3]}`
-  m = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(v)
-  if (m) {
-    const [, d, mo, y] = m
-    const iso = `${y}-${mo!.padStart(2, '0')}-${d!.padStart(2, '0')}`
-    return Number.isNaN(Date.parse(`${iso}T00:00:00Z`)) ? null : iso
-  }
-  return null
+// ── Errores ─────────────────────────────────────────────────────────────────
+
+export interface SealCodesError {
+  /** `true` = la tanda PUEDE haberse creado: no se reintenta sin mirar la lista. */
+  uncertain: boolean
+  message: string
 }
 
 /**
- * El cruce de una fila contra el directorio. Reglas fijas:
- *
- * - teléfono: `normalizeArPhone` de los dos lados (el mismo de Comercial);
- * - CUIT: 11 dígitos iguales (los proveedores no tienen CUIT todavía);
- * - dirección: `normalizeAddress` igual (sólo si se cargaron las direcciones);
- * - nombre: `normalizeForMatch` igual.
- *
- * Nunca se cruza por "parecido". Si dos claves llevan a proveedores distintos,
- * la fila queda en `conflict` y no se preselecciona nada.
+ * Sólo es "seguro que no se creó" lo que se reconoce como rechazo previo. TODO
+ * lo demás (5xx, timeout, conexión cortada, un error desconocido) es incierto:
+ * el 500 del backend puede dejar códigos ya insertados.
  */
-export function matchSealRow(row: SealCsvRow, index: SealMatchIndex): SealRowMatch {
-  const keys: Array<[MatchKey, string | null, Map<string, Array<string>>]> = [
-    ['phone', normalizeArPhone(row.phone), index.byPhone],
-    ['cuit', normalizeCuit(row.cuit), index.byCuit],
-    ['address', normalizeAddress(row.address), index.byAddress],
-    ['name', normalizeName(row.name), index.byName],
-  ]
-  const usableKeys: Array<MatchKey> = []
-  const byPartner = new Map<string, Array<MatchKey>>()
-  let ambiguous = false
-  for (const [key, value, map] of keys) {
-    if (value === null) continue
-    usableKeys.push(key)
-    const ids = map.get(value) ?? []
-    if (ids.length > 1) ambiguous = true
-    for (const id of ids) byPartner.set(id, [...(byPartner.get(id) ?? []), key])
-  }
-  const candidates = [...byPartner.entries()]
-    .map(([partnerId, ks]) => ({ partnerId, keys: ks }))
-    .sort((a, b) => MATCH_KEYS.indexOf(a.keys[0]!) - MATCH_KEYS.indexOf(b.keys[0]!))
-  const verdict: SealRowVerdict =
-    candidates.length === 0 ? 'none' : candidates.length === 1 ? 'match' : ambiguous ? 'ambiguous' : 'conflict'
-  return { row, verdict, candidates, usableKeys, expiresAt: row.expiresAt ? parseCsvDate(row.expiresAt) : null }
-}
+export function readableSealCodesError(cause: unknown): SealCodesError {
+  const raw = cause instanceof Error ? cause.message : String(cause)
+  const rejected = (message: string): SealCodesError => ({ uncertain: false, message })
 
-export interface SealMatchIndex {
-  byPhone: Map<string, Array<string>>
-  byCuit: Map<string, Array<string>>
-  byAddress: Map<string, Array<string>>
-  byName: Map<string, Array<string>>
-}
-
-/** Los índices por clave normalizada → ids de proveedor. */
-export function buildSealMatchIndex(partners: ReadonlyArray<SealMatchPartner>): SealMatchIndex {
-  const add = (map: Map<string, Array<string>>, key: string | null, id: string) => {
-    if (key === null) return
-    const prev = map.get(key) ?? []
-    if (!prev.includes(id)) map.set(key, [...prev, id])
+  if (raw === PARTNER_SEALS_UNAVAILABLE)
+    return rejected('Falta desplegar la migración 0178 del backend (sellos) en esta base.')
+  if (raw === 'BACKEND_UNAUTHENTICATED' || raw === 'UNAUTHENTICATED')
+    return rejected('Tu sesión expiró o el backend no la aceptó. Cerrá sesión y volvé a entrar.')
+  if (raw === 'BACKEND_FORBIDDEN') return rejected('Tu usuario no es admin en el backend.')
+  if (raw === 'FORBIDDEN') return rejected('Tu rol no tiene permiso para esta acción.')
+  if (raw.startsWith('BACKEND_UNREACHABLE:')) {
+    const url = raw.slice('BACKEND_UNREACHABLE:'.length)
+    return rejected(
+      `El panel no llega al backend en ${url}: no se generó nada. En producción es la variable AUTOLIBRE_BACKEND_URL de Vercel; en desarrollo, el backend tiene que estar corriendo ahí.`,
+    )
   }
-  const byPhone = new Map<string, Array<string>>()
-  const byCuit = new Map<string, Array<string>>()
-  const byAddress = new Map<string, Array<string>>()
-  const byName = new Map<string, Array<string>>()
-  for (const p of partners) {
-    add(byPhone, p.phoneDigits, p.id)
-    add(byCuit, normalizeCuit(p.cuit), p.id)
-    add(byAddress, normalizeAddress(p.address), p.id)
-    add(byName, normalizeName(p.name), p.id)
+  if (raw.startsWith('BACKEND_NOT_FOUND:')) {
+    // Nest contesta "Cannot POST …" cuando la RUTA no existe.
+    if (raw.includes('Cannot POST'))
+      return rejected('El backend al que le habla el panel no tiene `/admin/seal-codes` todavía: falta desplegarlo.')
+    return rejected('El backend no encuentra este sello. Recargá la pantalla.')
   }
-  return { byPhone, byCuit, byAddress, byName }
-}
+  if (raw.startsWith('BACKEND_BAD_REQUEST:'))
+    return rejected(`El backend rechazó el pedido: «${raw.split(':').slice(2).join(':')}».`)
+  const status = /^BACKEND_ERROR:(4\d\d):([\s\S]*)$/.exec(raw)
+  if (status) return rejected(`El backend respondió ${status[1]}: ${status[2]}`)
+  if (raw.includes('AUTOLIBRE_BACKEND_URL')) return rejected('Falta configurar AUTOLIBRE_BACKEND_URL.')
 
-export const SEAL_IMPORT_MAX = 2000
+  return {
+    uncertain: true,
+    message:
+      'No sabemos si la tanda se creó: el backend falló o no contestó a tiempo. Pueden haberse generado todos los códigos, una parte o ninguno.',
+  }
+}
