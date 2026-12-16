@@ -59,6 +59,8 @@ de ser una sentencia pegada en DBeaver y pasa a estar versionada, revisada y aud
    existe para matar.
 2. **`SECURITY INVOKER`** (el default). `DEFINER` convertiría cada función en una escalada de
    privilegios. El control de acceso es de `adminMiddleware`, donde está la sesión.
+   **Única excepción: los wrappers `ops.mcp_*` del conector MCP**, y sólo con TODAS las condiciones de
+   «Migración 057», al final de este archivo. Una función del panel nunca es `DEFINER`.
 3. **`SET search_path` fijo en cada función.** Sin eso, un `search_path` manipulado puede hacer que
    `partners` resuelva a otra tabla.
 4. **`p_actor_id` sale de la sesión de Clerk, JAMÁS del payload.** No está en ningún schema de zod, a
@@ -1475,3 +1477,55 @@ Tarjetas de Trello T73NyHFN (A) y bMtiAAQZ (B), 2026-11-24.
 `PROPOSAL_TEMPLATE_KEY`. Suite **9/9** en PGlite; la de la 017 da lo mismo con o sin la 037 (19/21:
 sus casos 23/24 ordenan `action_log` por `created_at` adentro de la transacción — trampa conocida,
 no de la 037). NO aplicada en ninguna base.
+
+# Migración 057 — cerrar pedidos desde el conector MCP
+
+Alcance: `migrations/057_ops_mcp_cierre.sql` (+ `.test.sql`). La llama `autolibre-mcp`
+(`src/db/write.ts`), no el panel: acá no hay pantalla ni server function.
+
+`ops.mcp_close_quote_request(...)` valida y llama a `ops.close_quote_request` (016). Sólo tres cierres:
+`no_workshops_found` y `duplicate` sin resultado, y `no_user_response` con `no_response`.
+
+## La excepción a `SECURITY INVOKER`, y sus condiciones
+
+Con INVOKER, la credencial del MCP necesitaría UPDATE sobre `quote_requests`, y quien la tuviera se
+saltearía las validaciones. Un wrapper `DEFINER` es aceptable sólo si cumple TODO esto:
+
+1. El dueño es `autolibre_mcp_definer`: NOLOGIN, con los permisos de columna que la función usa y nada más.
+2. `REVOKE ALL … FROM PUBLIC` en la misma transacción que la crea. EXECUTE sólo para el grupo NOLOGIN
+   `autolibre_mcp_writer`. El rol de login se suma al grupo después, a mano; la migración no lo nombra.
+3. `search_path = pg_catalog, pg_temp`, todo nombre calificado, y **rechaza la sesión que tenga tablas
+   temporales** (`MCP_UNSAFE_SESSION`): las funciones viejas de `ops` no nombran `pg_temp`, y Postgres lo
+   busca primero, así que una temporal `users` taparía a la real.
+4. Valida que el actor sea admin de Clerk. `ops.assert_actor` no mira el rol, y acá no hay `adminMiddleware`.
+5. No devuelve la fila: sólo los campos que el MCP muestra, sin nombre ni teléfono.
+6. La migración termina con un `DO` que compara los permisos reales contra la lista exacta y aborta
+   entera si sobra o falta uno. Un `GRANT` sin derecho a darlo es un WARNING, no un error.
+
+Para cambiarla: `CREATE OR REPLACE` con la MISMA firma. `DROP` + `CREATE` pierde dueño y permisos, y la
+función nueva nace ejecutable por PUBLIC. Un permiso nuevo del dueño va también a la lista del `DO`.
+
+## Lo que hay que saber antes de tocarla
+
+- **El estado esperado es un contrato con el MCP.** El jsonb (`v: 1` y diez claves, siempre presentes,
+  sin timestamps) se arma igual en `autolibre-mcp/src/writes/quote-state.ts`. Si difieren en una clave,
+  TODO cierre da `MCP_STATE_CHANGED`.
+- **Los códigos de error también**: `MCP_UNSAFE_SESSION`, `MCP_CLOSE_NOT_ALLOWED`, `MCP_ACTOR_NOT_ADMIN`,
+  `QUOTE_REQUEST_NOT_FOUND`, `MCP_ALREADY_CLOSED`, `MCP_STATE_CHANGED`, `MCP_HIRED_REQUIRES_RESOLUTION`,
+  `MCP_DECLARATION_CONFLICT`.
+- **Un cierre no contradice lo declarado**: `hired` bloquea los tres, `not_hired` bloquea
+  `no_user_response`. `pending` no bloquea nada (decisión del 2026-12-16).
+- **La repetición se reconoce por `action_log.note = 'mcp:<operationId>'`**, después del lock. Cambiar ese
+  formato rompe `already_applied`.
+- Agregarle a `ops.close_quote_request` una columna más para escribir, o un trigger a `quote_requests`
+  que lea otra tabla como INVOKER, exige darle ese permiso al dueño. Si no, falla sólo el cierre del MCP.
+
+## Cómo se probó
+
+En un Postgres 18.4 descartable, con las 188 migraciones del backend, las 001–056 y un rol de migración
+**sin superusuario** con CREATEROLE. PGlite corre como superusuario y tapa justo los errores de permisos.
+Suite **64/64**, en rojo sin la 057. Aparte, con conexiones reales: dos confirmaciones simultáneas dejan
+un cierre y una fila, y una verificación fallida no deja roles ni función.
+
+La suite NO usa tablas temporales, como las demás: el wrapper rechazaría la sesión. Usa el schema
+`test_057`, que se va con el ROLLBACK.
