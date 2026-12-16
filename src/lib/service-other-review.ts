@@ -6,8 +6,12 @@ import { z } from 'zod'
  * "Revisar rubros "Otro" declarados por proveedores y crear/asignar servicios
  * faltantes".
  *
- * Lo que se lee es real; la marca de "revisado" no tiene dónde guardarse
- * todavía (`~/mocks/service-other-review`).
+ * Todo es real desde AUT-135 (0187 del backend): la marca de "revisado" se
+ * guarda con `POST /admin/partner-applications/:id/service-other-review` y se
+ * lee de `partner_applications.service_other_reviewed_at/_by` y
+ * `service_other_review_note`. Vale para CUALQUIER solicitud de la pantalla,
+ * tenga o no texto en «Otro». No hay "desmarcar": una revisión equivocada se
+ * corrige volviendo a marcar, y queda la última.
  */
 
 export const SERVICE_OTHER_REVIEW_FILTERS = ['pending', 'all'] as const
@@ -56,8 +60,57 @@ export function isAnomalousDeclaredCount(declaredCount: number, activeServiceCou
 
 export interface ServiceOtherReview {
   reviewedAt: string
-  reviewedBy: string
-  note: string
+  /** Nombre (o email) del admin que revisó. `null` = su cuenta se borró: queda la fecha sin autor. */
+  reviewedBy: string | null
+  /** `null` = revisó sin dejar nota. */
+  note: string | null
+}
+
+/** El mismo tope que el backend (`MAX_SERVICE_OTHER_REVIEW_NOTE_LENGTH`), medido después de recortar. */
+export const MAX_SERVICE_OTHER_REVIEW_NOTE_LENGTH = 500
+
+export const markServiceOtherReviewedSchema = z.object({
+  applicationId: z.uuid(),
+  /** En blanco o ausente = sin nota: al backend viaja `null`. */
+  note: z
+    .string()
+    .trim()
+    .max(MAX_SERVICE_OTHER_REVIEW_NOTE_LENGTH)
+    .nullish()
+    .transform((n) => (n ? n : null)),
+})
+
+/** Lo que contesta el backend. `reviewedBy` acá es el `users.id`, no el nombre: el nombre lo trae el loader. */
+export const serviceOtherReviewResultSchema = z.object({
+  applicationId: z.string(),
+  reviewedAt: z.string(),
+  reviewedBy: z.string().nullable(),
+  note: z.string().nullable(),
+})
+
+export const SERVICE_OTHER_REVIEW_BAD_RESPONSE = 'SERVICE_OTHER_REVIEW_BAD_RESPONSE'
+
+/** Errores de marcar revisado, en castellano. Las sentinelas son las de `~/server/backend` (modo `detailed`). */
+export function readableServiceOtherReviewError(cause: unknown): string {
+  const raw = cause instanceof Error ? cause.message : String(cause)
+  if (raw === 'BACKEND_UNAUTHENTICATED' || raw === 'UNAUTHENTICATED')
+    return 'Tu sesión expiró o el backend no la aceptó. Cerrá sesión y volvé a entrar.'
+  if (raw === 'BACKEND_FORBIDDEN') return 'Tu usuario no es admin en el backend.'
+  if (raw.startsWith('BACKEND_UNREACHABLE:'))
+    return `El backend no responde en ${raw.slice('BACKEND_UNREACHABLE:'.length)}. No se guardó la revisión.`
+  if (raw.startsWith('BACKEND_NOT_FOUND:')) {
+    // Nest contesta "Cannot POST …" cuando la RUTA no existe: backend sin la 0187.
+    if (raw.includes('Cannot POST'))
+      return 'El backend al que le habla el panel todavía no tiene el endpoint de revisión (migración 0187): falta desplegarlo. No se guardó nada.'
+    return 'Esa solicitud ya no existe. Recargá la pantalla.'
+  }
+  if (raw.startsWith('BACKEND_BAD_REQUEST:'))
+    return `El backend rechazó la revisión: «${raw.split(':').slice(2).join(':')}». La nota admite hasta ${MAX_SERVICE_OTHER_REVIEW_NOTE_LENGTH} caracteres.`
+  if (raw === SERVICE_OTHER_REVIEW_BAD_RESPONSE)
+    return 'El backend contestó algo que el panel no sabe leer. La revisión pudo haberse guardado: recargá la pantalla antes de reintentar.'
+  if (raw.includes('timed out') || raw.includes('TimeoutError'))
+    return 'El backend tardó demasiado. La revisión pudo haberse guardado: recargá la pantalla.'
+  return 'No pudimos guardar la revisión. Probá de nuevo.'
 }
 
 export interface ServiceOtherRow {

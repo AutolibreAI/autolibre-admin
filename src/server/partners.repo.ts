@@ -1735,3 +1735,64 @@ export async function listPartnerCandidates(
         : { lat: Number(r.latitude), lng: Number(r.longitude) },
   }))
 }
+
+// ── Revisión de solicitudes (AUT-135, 0187 del backend) ──────────────────────
+
+/**
+ * ¿La base tiene las columnas de la 0187? Mismo criterio que
+ * `submittedByAvailable`: sin ellas el SELECT explotaría al planificarse y
+ * `/solicitudes/otros` daría 500 contra un backend sin desplegar. Se cachea
+ * sólo el `true`.
+ */
+let serviceOtherReviewColumnsSeen = false
+async function serviceOtherReviewAvailable(): Promise<boolean> {
+  if (serviceOtherReviewColumnsSeen) return true
+  const row = await sqlOne<{ ok: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'partner_applications'
+          AND column_name = 'service_other_reviewed_at'
+     ) AS ok`,
+  )
+  serviceOtherReviewColumnsSeen = row?.ok === true
+  return serviceOtherReviewColumnsSeen
+}
+
+export interface ServiceOtherReviewRow {
+  applicationId: string
+  reviewedAt: string
+  reviewedBy: string | null
+  note: string | null
+}
+
+/**
+ * Las solicitudes ya revisadas, con el nombre de quien revisó. Las tres
+ * columnas son contrato con el backend (`contracts/service-other-review.md`
+ * de su spec 004): pendiente = `service_other_reviewed_at IS NULL`.
+ * `LEFT JOIN`: la FK es SET NULL, así que puede haber fecha sin autor.
+ */
+export async function listServiceOtherReviews(opts: { signal?: AbortSignal } = {}): Promise<Array<ServiceOtherReviewRow>> {
+  void opts.signal
+  if (!(await serviceOtherReviewAvailable())) return []
+  const rows = await sql<{
+    id: string
+    reviewed_at: Date | string
+    reviewed_by: string | null
+    note: string | null
+  }>(
+    `SELECT a.id,
+            a.service_other_reviewed_at                  AS reviewed_at,
+            coalesce(nullif(btrim(u.name), ''), u.email) AS reviewed_by,
+            a.service_other_review_note                  AS note
+       FROM partner_applications a
+       LEFT JOIN users u ON u.id = a.service_other_reviewed_by
+      WHERE a.service_other_reviewed_at IS NOT NULL`,
+  )
+  return rows.map((r) => ({
+    applicationId: r.id,
+    // `pg` entrega el timestamptz como `Date`: se normaliza acá.
+    reviewedAt: new Date(r.reviewed_at).toISOString(),
+    reviewedBy: r.reviewed_by,
+    note: r.note,
+  }))
+}

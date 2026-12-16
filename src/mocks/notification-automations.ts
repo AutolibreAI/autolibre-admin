@@ -10,8 +10,8 @@ import type { Automation, AutomationInput } from '~/lib/notification-automations
  * del backend, pedido abierto desde el 2026-10-03), más el motor. Tarjeta
  * "Configurar notificaciones desde el admin (puntuales y recurrentes)".
  *
- * En memoria del navegador: se pierde al recargar, a propósito (ver
- * `service-other-review.ts`). Activar una acá no le manda nada a nadie.
+ * En memoria del navegador: se pierde al recargar, a propósito
+ * Activar una acá no le manda nada a nadie.
  *
  * La primera lectura siembra las plantillas de seguimiento de pedidos
  * (`~/lib/quote-follow-up-templates`), todas PAUSADAS.

@@ -185,8 +185,9 @@ real).
 **Qué hiciste:** Pantalla `/solicitudes/otros` (`src/routes/_authed/solicitudes.otros.tsx`, link
 "Revisar rubros «Otro»" desde Solicitudes): una tarjeta por solicitud con el texto declarado, los
 servicios que el partner tiene hoy, un selector para asignar o sacar servicios del catálogo
-(`editPartnerServicesFn`, el mismo de la ficha, auditado) y "Marcar revisado" con nota (mock en
-memoria, `src/mocks/service-other-review.ts`; se pierde al recargar). Filtro "Sin revisar" /
+(`editPartnerServicesFn`, el mismo de la ficha, auditado) y "Marcar revisado" con nota (real desde
+AUT-135, 2026-12-16: endpoint del backend + columnas de la 0187; sin "desmarcar", se corrige
+volviendo a marcar). Filtro "Sin revisar" /
 "Todas". Al 2026-10-29: 11 solicitudes con «Otro», las 11 ya publicadas, cuadra con SQL directo.
 
 **Cómo probarlo:** `pnpm dev`, Solicitudes › "Revisar rubros «Otro»". Sin login:
@@ -194,14 +195,14 @@ memoria, `src/mocks/service-other-review.ts`; se pierde al recargar). Filtro "Si
 
 **Necesidades de backend:**
 
-- [ ] **tabla o columna** — marca de revisión del "Otro": `service_other_reviewed_at`,
+- [x] **tabla o columna** — marca de revisión del "Otro": `service_other_reviewed_at`,
   `service_other_reviewed_by` y una nota (en `partner_applications` o tabla aparte). Filtro
   "sin revisar". **Bloquea el front: no** (mock).
 - [ ] **endpoint de escritura** — alta de servicio en el catálogo: `POST /admin/services`
   (`categoryId`, `name`, `slug`, `active`) y `POST /admin/service-tasks` (`serviceId`, `name`,
   `slug`). Hoy el catálogo (79 servicios, 16 categorías, `service_tasks`) solo se edita por SQL.
   **Bloquea el front: no** (sin esto solo se asignan servicios existentes).
-- [ ] **endpoint de escritura** — marcar revisado: `POST /admin/partner-applications/:id/service-other-review`
+- [x] **endpoint de escritura** — marcar revisado: `POST /admin/partner-applications/:id/service-other-review`
   (`note`, actor de la sesión). **Bloquea el front: no.**
 
 **Lo que ya existe y reusaste:** `listPartnerApplications` (trae `serviceOther` y

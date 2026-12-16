@@ -27,6 +27,7 @@ import {
   listPartnerOptions,
   listPartners,
   listPartnerZones,
+  listServiceOtherReviews,
   loadCatalog,
   partnerCoverageBoard,
   pipelineHealth,
@@ -41,7 +42,8 @@ import {
   updateApplicationStatus,
 } from '~/server/partners.repo'
 import { removePartnerLogoSchema, setPartnerLogoSchema } from '~/lib/partner-logo'
-import { removePartnerLogo, setPartnerLogo } from '~/server/backend'
+import { removePartnerLogo, reviewPartnerApplicationServiceOther, setPartnerLogo } from '~/server/backend'
+import { markServiceOtherReviewedSchema } from '~/lib/service-other-review'
 import { requestSignal } from '~/server/request'
 import { adminMiddleware } from './middleware'
 import type {
@@ -62,6 +64,7 @@ import type {
   ServiceFamily,
 } from '~/lib/catalog'
 import type { PartnerCoverageBoard } from '~/lib/partners-coverage'
+import type { ServiceOtherReview } from '~/lib/service-other-review'
 
 /**
  * Todo el marketplace pasa por `adminMiddleware`, lecturas incluidas.
@@ -325,4 +328,27 @@ export const listPartnerCandidatesFn = createServerFn({ method: 'GET' })
   .validator(listPartnerCandidatesSchema)
   .handler(async ({ data }): Promise<Array<PartnerCandidate>> =>
     listPartnerCandidates(data, { signal: requestSignal() }),
+  )
+
+// ── Revisión de solicitudes (`/solicitudes/otros`, AUT-135) ──────────────────
+//
+// La lectura es SQL (las tres columnas de la 0187); la escritura va al backend
+// con el token de Clerk del admin, que es de donde sale quién revisó: acá no
+// viaja ningún id de actor por payload. → `~/server/backend`
+
+/** Por id de solicitud. Un objeto plano y no un `Map`: cruza el borde server → cliente. */
+export const listServiceOtherReviewsFn = createServerFn({ method: 'GET' })
+  .middleware([adminMiddleware])
+  .handler(async (): Promise<Record<string, ServiceOtherReview>> => {
+    const rows = await listServiceOtherReviews({ signal: requestSignal() })
+    return Object.fromEntries(
+      rows.map((r) => [r.applicationId, { reviewedAt: r.reviewedAt, reviewedBy: r.reviewedBy, note: r.note }]),
+    )
+  })
+
+export const markServiceOtherReviewedFn = createServerFn({ method: 'POST' })
+  .middleware([adminMiddleware])
+  .validator(markServiceOtherReviewedSchema)
+  .handler(async ({ data }): Promise<{ reviewedAt: string; note: string | null }> =>
+    reviewPartnerApplicationServiceOther(data),
   )

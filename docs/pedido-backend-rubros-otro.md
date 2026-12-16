@@ -22,10 +22,10 @@ nuevo ni guardar «revisado».
 
 ## Qué falta
 
-- [ ] **Marca de revisión**: `partner_applications.service_other_reviewed_at timestamptz`,
+- [x] **Marca de revisión**: `partner_applications.service_other_reviewed_at timestamptz`,
   `service_other_reviewed_by uuid`, `service_other_review_note text` (o tabla aparte con esas tres
   columnas y `application_id`).
-- [ ] **Marcar revisado**: `POST /admin/partner-applications/:id/service-other-review` con `note`
+- [x] **Marcar revisado**: `POST /admin/partner-applications/:id/service-other-review` con `note`
   (opcional, ≤ 500). El actor sale de la sesión.
 - [ ] **Alta de servicio**: `POST /admin/services` (`categoryId`, `name`, `slug`, `active`).
 - [ ] **Alta de tarea**: `POST /admin/service-tasks` (`serviceId`, `name`, `slug`).

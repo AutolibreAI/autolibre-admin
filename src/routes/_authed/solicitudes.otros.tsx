@@ -7,24 +7,22 @@ import {
   getPartnerServicesView,
   getServiceCatalog,
   listPartnerApplications,
+  listServiceOtherReviewsFn,
+  markServiceOtherReviewedFn,
 } from '~/fn/partners'
 import { ApplicationStatusBadge } from '~/components/ApplicationStatusBadge'
 import { Chip, FilterGroup } from '~/components/Filters'
-import { MockBanner } from '~/components/MockBanner'
 import { MultiSelect } from '~/components/MultiSelect'
 import { PageHeader, SsrTag } from '~/components/PageHeader'
 import { Button } from '~/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '~/components/ui/card'
 import { Textarea } from '~/components/ui/textarea'
-import {
-  fetchServiceOtherReviewsMock,
-  markServiceOtherReviewedMock,
-  unmarkServiceOtherReviewedMock,
-} from '~/mocks/service-other-review'
 import { formatDate, formatDateTime } from '~/lib/format'
 import {
+  MAX_SERVICE_OTHER_REVIEW_NOTE_LENGTH,
   SERVICE_OTHER_SIGNAL_LABELS,
   isAnomalousDeclaredCount,
+  readableServiceOtherReviewError,
   serviceOtherReviewSearchSchema,
 } from '~/lib/service-other-review'
 import type { ServiceFamily } from '~/lib/catalog'
@@ -40,8 +38,13 @@ import type { ServiceOtherReview, ServiceOtherRow, ServiceOtherSignalFilter } fr
  * HOY, y se le pueden asignar servicios del catálogo con el mismo
  * `editPartnerServicesFn` (auditado, transaccional) que usa su ficha.
  *
+ * La marca de "revisado" es real desde AUT-135 (0187 del backend): se guarda
+ * con `markServiceOtherReviewedFn` (el backend anota quién y cuándo) y el
+ * loader la lee de la base, así que sobrevive a recargar. Vale para cualquier
+ * fila de la pantalla. No hay "desmarcar": se corrige volviendo a marcar.
+ *
  * Lo que NO puede todavía, y lo dice: crear un servicio nuevo en el catálogo
- * (no hay endpoint) y guardar "revisado" (no hay columna; `~/mocks`).
+ * (no hay endpoint).
  *
  * Desde el 2026-11-03 también entran las que declararon servicios en texto
  * libre (`resolved.unknownSlugs`) o una cantidad anómala de servicios
@@ -55,9 +58,10 @@ export const Route = createFileRoute('/_authed/solicitudes/otros')({
   validateSearch: serviceOtherReviewSearchSchema,
   loader: async ({ abortController }) => {
     const signal = abortController.signal
-    const [applications, catalog] = await Promise.all([
+    const [applications, catalog, reviews] = await Promise.all([
       listPartnerApplications({ data: { published: 'show' }, signal }),
       getServiceCatalog({ signal }),
+      listServiceOtherReviewsFn({ signal }),
     ])
     const activeServiceCount = catalog.reduce((n, f) => n + f.services.length, 0)
     const signals = new Map(
@@ -109,24 +113,19 @@ export const Route = createFileRoute('/_authed/solicitudes/otros')({
         }),
     )
     rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-    return { rows, catalog, activeServiceCount }
+    return { rows, catalog, activeServiceCount, reviews }
   },
   head: () => ({ meta: [{ title: 'Solicitudes · Rubros «Otro» — AutoLibre' }] }),
   component: ServiceOtherReviewPage,
 })
 
 function ServiceOtherReviewPage() {
-  const { rows, catalog, activeServiceCount } = Route.useLoaderData()
+  const { rows, catalog, activeServiceCount, reviews } = Route.useLoaderData()
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
 
-  const [reviews, setReviews] = useState<Map<string, ServiceOtherReview>>(new Map())
-  useEffect(() => {
-    void fetchServiceOtherReviewsMock().then(setReviews)
-  }, [])
-
   const bySignal = rows.filter((r) => hasSignal(r, search.serviceOtherSignal))
-  const pending = bySignal.filter((r) => !reviews.has(r.applicationId))
+  const pending = bySignal.filter((r) => !(r.applicationId in reviews))
   const visible = search.serviceOtherReview === 'pending' ? pending : bySignal
   const signalCount = (f: ServiceOtherSignalFilter) => rows.filter((r) => hasSignal(r, f)).length
 
@@ -152,14 +151,13 @@ function ServiceOtherReviewPage() {
         actions={<SsrTag>ssr: full</SsrTag>}
       />
 
-      <MockBanner
-        items={[
-          'La marca «Revisado» y su nota son de ejemplo: no se guardan y se pierden al recargar. Falta la columna en la base.',
-          'Asignar servicios SÍ es real: guarda en el partner, igual que el editor de su ficha.',
-          'Crear un servicio nuevo en el catálogo no se puede todavía desde el panel.',
-          `«Cantidad anómala» = declaró más de la mitad de los ${activeServiceCount} servicios activos del catálogo.`,
-        ]}
-      />
+      <ul className="mb-4 list-disc space-y-0.5 pl-5 text-xs text-muted-foreground">
+        <li>«Marcar revisado» guarda quién y cuándo. Si te equivocaste, corregila: queda la última revisión.</li>
+        <li>Crear un servicio nuevo en el catálogo no se puede todavía desde el panel.</li>
+        <li>
+          «Cantidad anómala» = declaró más de la mitad de los {activeServiceCount} servicios activos del catálogo.
+        </li>
+      </ul>
 
       <div className="mb-4 flex flex-wrap gap-x-6 gap-y-3">
         <FilterGroup label="Señal">
@@ -207,15 +205,7 @@ function ServiceOtherReviewPage() {
               row={row}
               catalog={catalog}
               serviceName={serviceName}
-              review={reviews.get(row.applicationId) ?? null}
-              onReviewed={(r) => setReviews((prev) => new Map(prev).set(row.applicationId, r))}
-              onUnreviewed={() =>
-                setReviews((prev) => {
-                  const next = new Map(prev)
-                  next.delete(row.applicationId)
-                  return next
-                })
-              }
+              review={reviews[row.applicationId] ?? null}
             />
           ))}
         </div>
@@ -229,15 +219,11 @@ function ReviewCard({
   catalog,
   serviceName,
   review,
-  onReviewed,
-  onUnreviewed,
 }: {
   row: ServiceOtherRow
   catalog: Array<ServiceFamily>
   serviceName: Map<string, string>
   review: ServiceOtherReview | null
-  onReviewed: (r: ServiceOtherReview) => void
-  onUnreviewed: () => void
 }) {
   const router = useRouter()
   const assigned = row.partner?.assignedServiceIds ?? []
@@ -246,6 +232,9 @@ function ReviewCard({
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const [note, setNote] = useState('')
+  const [correcting, setCorrecting] = useState(false)
+  const [marking, setMarking] = useState(false)
+  const [markError, setMarkError] = useState<string | null>(null)
 
   // Si el loader se relee (después de guardar), la selección vuelve a lo guardado.
   const assignedKey = assigned.join(',')
@@ -277,6 +266,22 @@ function ReviewCard({
       setError('No pudimos guardar los servicios. No se aplicó nada: la operación es transaccional.')
     } finally {
       setBusy(false)
+    }
+  }
+
+  async function markReviewed() {
+    setMarking(true)
+    setMarkError(null)
+    try {
+      await markServiceOtherReviewedFn({ data: { applicationId: row.applicationId, note } })
+      // El loader relee la revisión de la base: lo que se ve es lo guardado, con el nombre de quien revisó.
+      await router.invalidate()
+      setCorrecting(false)
+      setNote('')
+    } catch (cause) {
+      setMarkError(readableServiceOtherReviewError(cause))
+    } finally {
+      setMarking(false)
     }
   }
 
@@ -337,35 +342,47 @@ function ReviewCard({
           {review ? (
             <div className="rounded-md border border-status-green/30 bg-status-green-bg px-3 py-2 text-sm text-status-green">
               <p className="font-medium">
-                Revisado el {formatDateTime(review.reviewedAt)} · {review.reviewedBy}
+                Revisado el {formatDateTime(review.reviewedAt)} · {review.reviewedBy ?? 'cuenta eliminada'}
               </p>
-              {review.note ? <p className="mt-0.5">{review.note}</p> : null}
-              <button
-                type="button"
-                onClick={() => void unmarkServiceOtherReviewedMock(row.applicationId).then(onUnreviewed)}
-                className="mt-1 inline-flex items-center gap-1 text-xs underline-offset-2 hover:underline"
-              >
-                <RotateCcw className="size-3" aria-hidden /> Volver a «sin revisar»
-              </button>
+              {review.note ? <p className="mt-0.5 whitespace-pre-wrap">{review.note}</p> : null}
+              {correcting ? null : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNote(review.note ?? '')
+                    setMarkError(null)
+                    setCorrecting(true)
+                  }}
+                  className="mt-1 inline-flex items-center gap-1 text-xs underline-offset-2 hover:underline"
+                >
+                  <RotateCcw className="size-3" aria-hidden /> Corregir revisión
+                </button>
+              )}
             </div>
-          ) : (
+          ) : null}
+          {!review || correcting ? (
             <div className="space-y-2">
               <Textarea
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 placeholder="Nota (opcional): qué se decidió, o qué servicio falta crear"
+                aria-label={`Nota de la revisión de ${row.businessName}`}
                 rows={2}
-                maxLength={500}
+                maxLength={MAX_SERVICE_OTHER_REVIEW_NOTE_LENGTH}
               />
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void markServiceOtherReviewedMock(row.applicationId, note.trim()).then(onReviewed)}
-              >
-                <Check aria-hidden /> Marcar revisado
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="outline" disabled={marking} onClick={() => void markReviewed()}>
+                  <Check aria-hidden /> {marking ? 'Guardando…' : correcting ? 'Guardar corrección' : 'Marcar revisado'}
+                </Button>
+                {correcting ? (
+                  <Button size="sm" variant="ghost" disabled={marking} onClick={() => setCorrecting(false)}>
+                    Cancelar
+                  </Button>
+                ) : null}
+              </div>
+              {markError ? <p className="text-xs text-destructive">{markError}</p> : null}
             </div>
-          )}
+          ) : null}
         </div>
 
         <div className="space-y-2">

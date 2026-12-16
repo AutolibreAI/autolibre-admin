@@ -10,6 +10,7 @@ import '@tanstack/react-start/server-only'
 
 import { auth } from '@clerk/tanstack-react-start/server'
 import { issuedClaimCodeSchema, type IssuedClaimCode } from '~/lib/partner-claim-codes'
+import { SERVICE_OTHER_REVIEW_BAD_RESPONSE, serviceOtherReviewResultSchema } from '~/lib/service-other-review'
 import {
   SEAL_CODES_UNCERTAIN,
   generatedSealCodesSchema,
@@ -1966,4 +1967,44 @@ export async function declareQuoteUserOutcomeOnBehalf(
     'Declarar si fue al taller',
     opts,
   )
+}
+
+// ── Revisión de una solicitud de partner (AUT-135, 0187) ─────────────────────
+
+/**
+ * `POST /admin/partner-applications/:id/service-other-review` (`AdminGuard`),
+ * cuerpo `{ note }` y NADA más (`forbidNonWhitelisted`): quién revisó sale del
+ * token y cuándo, del reloj del backend. 200, y volver a llamarlo reemplaza la
+ * revisión anterior (no hay "desmarcar"). El grep al backend dio POSITIVO
+ * (`marketplace/partner-application`), así que no hay SP de `ops` para esto.
+ *
+ * Errores con `detailed`: 404 de solicitud vs "Cannot POST" (backend sin la
+ * 0187). Los lee `readableServiceOtherReviewError`.
+ */
+export async function reviewPartnerApplicationServiceOther(input: {
+  applicationId: string
+  note: string | null
+}): Promise<{ reviewedAt: string; note: string | null }> {
+  const token = await bearerToken()
+  const base = baseUrl()
+  let response: Response
+  try {
+    response = await fetch(`${base}/admin/partner-applications/${input.applicationId}/service-other-review`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ note: input.note }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(JSON_TIMEOUT_MS),
+    })
+  } catch (cause) {
+    if (cause instanceof Error && cause.name === 'TimeoutError') throw cause
+    throw new Error(`BACKEND_UNREACHABLE:${base}`)
+  }
+  if (!response.ok) throw await backendError(response, 'Marcar la solicitud como revisada', { detailed: true })
+
+  const body: unknown = await response.json().catch(() => null)
+  const parsed = serviceOtherReviewResultSchema.safeParse(body)
+  if (!parsed.success || parsed.data.applicationId !== input.applicationId)
+    throw new Error(SERVICE_OTHER_REVIEW_BAD_RESPONSE)
+  return { reviewedAt: parsed.data.reviewedAt, note: parsed.data.note }
 }
