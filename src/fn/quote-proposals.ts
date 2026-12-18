@@ -17,12 +17,14 @@ import {
 import {
   closeQuoteProposalsSearch,
   correctQuoteProposal,
+  getCustomerProposalsWhatsapp,
   sendQuoteProposals,
   withdrawQuoteProposal,
 } from '~/server/backend'
 import { requestSignal } from '~/server/request'
 import { adminMiddleware } from './middleware'
 import type { QuoteProposalsResult } from '~/lib/quote-proposals'
+import type { CustomerProposalsWhatsappState } from '~/lib/customer-proposals-whatsapp'
 
 /**
  * «Propuestas en la app» — el borde RPC. Lee por SQL, escribe por HTTP.
@@ -104,4 +106,29 @@ export const closeQuoteProposalsSearchFn = createServerFn({ method: 'POST' })
   .handler(async ({ data }): Promise<void> => {
     await assertAvailable(requestSignal())
     await closeQuoteProposalsSearch({ quoteRequestId: data.quoteRequestId, closureId: data.closureId })
+  })
+
+/**
+ * «Aviso por WhatsApp» (AUT-211): en qué quedó el aviso al cliente sin cuenta.
+ * Sólo lectura, por HTTP (el estado vive en `customer_proposals_notices` del
+ * backend y no tiene lectura por SQL acá).
+ *
+ * Nunca tira: un backend sin el endpoint (`CUSTOMER_PROPOSALS_WHATSAPP_UNAVAILABLE`),
+ * caído o con una respuesta rota vuelven como `{ ok: false, error }` y la
+ * tarjeta lo dice sin llevarse puesta la ficha. `adminMiddleware`: aunque la
+ * respuesta no trae el número, dice qué le mandamos a una persona real.
+ */
+export type CustomerProposalsWhatsappResult =
+  | { ok: true; data: CustomerProposalsWhatsappState }
+  | { ok: false; error: string }
+
+export const getCustomerProposalsWhatsappFn = createServerFn({ method: 'GET' })
+  .middleware([adminMiddleware])
+  .validator(quoteRequestIdSchema)
+  .handler(async ({ data }): Promise<CustomerProposalsWhatsappResult> => {
+    try {
+      return { ok: true, data: await getCustomerProposalsWhatsapp(data.quoteRequestId, { signal: requestSignal() }) }
+    } catch (cause) {
+      return { ok: false, error: cause instanceof Error ? cause.message : String(cause) }
+    }
   })
