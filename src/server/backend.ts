@@ -18,6 +18,13 @@ import {
   type GeneratedSealCodes,
 } from '~/lib/partner-seals'
 import { QUOTE_LOCATION_ERROR, type QuoteLocation } from '~/lib/quote-location'
+import {
+  CUSTOMER_PROPOSALS_WHATSAPP_BAD_RESPONSE,
+  CUSTOMER_PROPOSALS_WHATSAPP_NOT_FOUND,
+  CUSTOMER_PROPOSALS_WHATSAPP_UNAVAILABLE,
+  customerProposalsWhatsappStateSchema,
+  type CustomerProposalsWhatsappState,
+} from '~/lib/customer-proposals-whatsapp'
 import { QUOTE_SERVICES_ERROR } from '~/lib/quote-services'
 import {
   declareOutcomeBody,
@@ -1107,6 +1114,64 @@ export async function closeQuoteProposalsSearch(input: { quoteRequestId: string;
     { method: 'POST', body: { closureId: input.closureId } },
     'El cierre de la búsqueda',
   )
+}
+
+/**
+ * «Aviso por WhatsApp» de las propuestas (AUT-211): en qué quedó el aviso al
+ * cliente sin cuenta — `GET /admin/quote-requests/:id/customer-proposals-whatsapp`
+ * (`AdminQuoteRequestController`, `AdminGuard`). Sólo lectura y sin efectos.
+ *
+ * Se programó contra el contrato acordado ANTES de que el endpoint existiera
+ * (engram `sdd/aut-211-customer-proposals-whatsapp/contract`). Un backend que
+ * todavía no lo tiene contesta 404 «Cannot GET»: eso es
+ * `CUSTOMER_PROPOSALS_WHATSAPP_UNAVAILABLE` y la tarjeta dice «no disponible»,
+ * no un error. El otro 404 (`NOT_FOUND`) es el pedido inexistente.
+ *
+ * El cuerpo se valida con el schema del contrato (sin `.passthrough()`): una
+ * clave que el contrato no tiene, como un número de teléfono, no sale de acá.
+ */
+export async function getCustomerProposalsWhatsapp(
+  quoteRequestId: string,
+  opts: { signal?: AbortSignal } = {},
+): Promise<CustomerProposalsWhatsappState> {
+  const token = await bearerToken()
+  const base = baseUrl()
+  const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
+  let response: Response
+  try {
+    response = await fetch(
+      `${base}/admin/quote-requests/${encodeURIComponent(quoteRequestId)}/customer-proposals-whatsapp`,
+      {
+        method: 'GET',
+        headers: { authorization: `Bearer ${token}` },
+        cache: 'no-store',
+        signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+      },
+    )
+  } catch (cause) {
+    if (cause instanceof Error && (cause.name === 'TimeoutError' || cause.name === 'AbortError')) throw cause
+    throw new Error(`BACKEND_UNREACHABLE:${base}`)
+  }
+
+  if (response.status === 404) {
+    const error = await backendError(response, 'El aviso por WhatsApp')
+    const message = error.message.split(':').slice(2).join(':')
+    throw new Error(
+      /^Cannot GET\b/.test(message) ? CUSTOMER_PROPOSALS_WHATSAPP_UNAVAILABLE : CUSTOMER_PROPOSALS_WHATSAPP_NOT_FOUND,
+    )
+  }
+
+  if (!response.ok) throw await backendError(response, 'El aviso por WhatsApp')
+
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    throw new Error(CUSTOMER_PROPOSALS_WHATSAPP_BAD_RESPONSE)
+  }
+  const parsed = customerProposalsWhatsappStateSchema.safeParse(body)
+  if (!parsed.success) throw new Error(CUSTOMER_PROPOSALS_WHATSAPP_BAD_RESPONSE)
+  return parsed.data
 }
 
 const CLASSIFY_TIMEOUT_MS = 5_000
