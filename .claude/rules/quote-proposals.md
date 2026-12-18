@@ -329,8 +329,9 @@ cerrado sólo se declara o corrige.
 ## «Aviso por WhatsApp» al cliente sin cuenta (AUT-211, 2026-12-18)
 
 Desde AUT-211 el BACKEND le avisa solo al cliente de un pedido `web`/`whatsapp` que tiene propuestas
-(plantilla por la línea de clientes) y, cuando las pide (botón o mensaje al bot), le manda una tarjeta
-por propuesta activa con un botón al WhatsApp del taller. El panel **no manda ni reintenta nada**:
+(plantilla por la línea de clientes) y, cuando las pide (botón o mensaje al bot), le manda el detalle
+como mensajes de texto de sesión, en orden: una introducción, uno por propuesta activa (cada uno con un
+link `wa.me` al WhatsApp del taller con el texto precargado) y un cierre. El panel **no manda ni reintenta nada**:
 sólo muestra en qué quedó, dentro de esta tarjeta («Aviso por WhatsApp»).
 
 Alcance: `src/lib/customer-proposals-whatsapp.ts` (schema, `customerProposalsWhatsappView`,
@@ -344,8 +345,8 @@ Alcance: `src/lib/customer-proposals-whatsapp.ts` (schema, `customerProposalsWha
 - **Se pide en el cliente, al montar** (no en el loader), con «Actualizar»: el aviso avanza solo en la
   cola del backend y la ficha no espera a un backend lento o sin desplegar.
 - **Nunca tira**: el server function devuelve `{ ok: false, error }`. 404 «Cannot GET» =
-  `CUSTOMER_PROPOSALS_WHATSAPP_UNAVAILABLE` («No disponible: falta desplegar AUT-211»); 404 con code =
-  pedido inexistente; cuerpo con otra forma = `…_BAD_RESPONSE`.
+  `CUSTOMER_PROPOSALS_WHATSAPP_UNAVAILABLE` («No disponible: falta desplegar AUT-211»); cualquier otro
+  404 = `CUSTOMER_PROPOSALS_WHATSAPP_NOT_FOUND` (pedido inexistente), sin mirar el `code`; cuerpo con otra forma = `…_BAD_RESPONSE`.
 - **Schema sin `.passthrough()`**: una clave fuera del contrato (un teléfono) no llega a la UI. Los
   enums (`status`, `skipReason`, `acceptedVia`, `failure.stage/reason`) se aceptan como `string`: un
   valor nuevo se ve como «Estado desconocido» o crudo, no rompe la tarjeta.

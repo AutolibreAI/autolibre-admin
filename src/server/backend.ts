@@ -1119,7 +1119,7 @@ export async function closeQuoteProposalsSearch(input: { quoteRequestId: string;
 /**
  * «Aviso por WhatsApp» de las propuestas (AUT-211): en qué quedó el aviso al
  * cliente sin cuenta — `GET /admin/quote-requests/:id/customer-proposals-whatsapp`
- * (`AdminQuoteRequestController`, `AdminGuard`). Sólo lectura y sin efectos.
+ * (`AdminCustomerProposalsNoticeController`, `AdminGuard`). Sólo lectura y sin efectos.
  *
  * Se programó contra el contrato acordado ANTES de que el endpoint existiera
  * (engram `sdd/aut-211-customer-proposals-whatsapp/contract`). Un backend que
