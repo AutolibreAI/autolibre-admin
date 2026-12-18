@@ -1,6 +1,6 @@
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link, useRouter } from '@tanstack/react-router'
-import { Check, Pencil, Plus, SearchX, Smartphone, Star, Undo2, X } from 'lucide-react'
+import { Check, MessageCircle, Pencil, Plus, RefreshCw, SearchX, Smartphone, Star, Undo2, X } from 'lucide-react'
 import {
   MAX_PROPOSAL_DESCRIPTION,
   MAX_PROPOSAL_INTERNAL_NOTES,
@@ -31,6 +31,7 @@ import { amountToInput, newItemKey, readAmounts, readItems, type ItemDraft } fro
 import {
   closeQuoteProposalsSearchFn,
   correctQuoteProposalFn,
+  getCustomerProposalsWhatsappFn,
   sendQuoteProposalsFn,
   withdrawQuoteProposalFn,
 } from '~/fn/quote-proposals'
@@ -45,6 +46,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '~
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from '~/components/ui/sheet'
 import { formatDate, formatDateTime, formatInt } from '~/lib/format'
 import { quoteChannelLabel } from '~/lib/quote-requests'
+import {
+  customerProposalsWhatsappErrorLabel,
+  customerProposalsWhatsappView,
+  type CustomerProposalsWhatsappTone,
+} from '~/lib/customer-proposals-whatsapp'
+import type { CustomerProposalsWhatsappResult } from '~/fn/quote-proposals'
 import { cn } from '~/lib/utils'
 import type { PartnerOption } from '~/lib/partners'
 
@@ -171,6 +178,8 @@ export function QuoteProposals({
           </p>
         ) : null}
 
+        <CustomerProposalsWhatsappStatus quoteRequestId={quoteRequestId} />
+
         {data.searchClosedAt !== null ? (
           <p className="rounded-md border border-border bg-secondary px-3 py-2 text-xs leading-relaxed">
             <span className="font-medium">Búsqueda cerrada</span> el {formatDateTime(data.searchClosedAt)} UTC: la
@@ -288,6 +297,94 @@ function ErrorText({ children }: { children: ReactNode }) {
 }
 
 const dayLabel = (yyyyMmDd: string) => formatDate(`${yyyyMmDd}T00:00:00.000Z`)
+
+// ── Aviso por WhatsApp al cliente sin cuenta (AUT-211) ──────────────────────
+
+const NOTICE_TONE_CLASSES: Record<CustomerProposalsWhatsappTone, string> = {
+  muted: 'border-border bg-secondary text-muted-foreground',
+  progress: 'border-status-violet/20 bg-status-violet-bg text-status-violet',
+  ok: 'border-status-green/20 bg-status-green-bg text-status-green',
+  warn: 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow',
+  error: 'border-status-red/20 bg-status-red-bg text-status-red',
+}
+
+/**
+ * En qué quedó el aviso automático al cliente (plantilla → pide el detalle →
+ * detalle entregado), leído del backend por HTTP. Sólo lectura: el panel no
+ * manda ni reintenta nada de este aviso.
+ *
+ * Se pide en el CLIENTE, al montar, y no en el loader: es un fetch al backend
+ * que puede tardar o no existir todavía (404 «Cannot GET» hasta desplegar
+ * AUT-211), y la ficha no lo espera. «Actualizar» lo relee: el aviso avanza
+ * solo (cola del backend) después de cargar propuestas.
+ */
+function CustomerProposalsWhatsappStatus({ quoteRequestId }: { quoteRequestId: string }) {
+  const [result, setResult] = useState<CustomerProposalsWhatsappResult | null>(null)
+  const [loading, setLoading] = useState(true)
+  const seq = useRef(0)
+
+  const load = useCallback(async () => {
+    const mine = ++seq.current
+    setLoading(true)
+    const res = await getCustomerProposalsWhatsappFn({ data: { quoteRequestId } }).catch(
+      (e): CustomerProposalsWhatsappResult => ({ ok: false, error: e instanceof Error ? e.message : String(e) }),
+    )
+    if (mine !== seq.current) return
+    setResult(res)
+    setLoading(false)
+  }, [quoteRequestId])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const view = result?.ok ? customerProposalsWhatsappView(result.data) : null
+
+  return (
+    <section className="rounded-md border border-border px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+          <MessageCircle className="size-3.5" aria-hidden />
+          Aviso por WhatsApp
+        </h3>
+        <Button variant="ghost" size="sm" className="h-7 px-2 text-xs" onClick={() => void load()} disabled={loading}>
+          <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} aria-hidden />
+          Actualizar
+        </Button>
+      </div>
+      {result === null ? (
+        <p className="mt-1 text-xs text-muted-foreground">Leyendo el estado…</p>
+      ) : !result.ok ? (
+        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+          {customerProposalsWhatsappErrorLabel(result.error)}
+        </p>
+      ) : view ? (
+        <div className="mt-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant="outline" className={NOTICE_TONE_CLASSES[view.tone]}>
+              {view.title}
+            </Badge>
+            {view.tags.map((t) => (
+              <Badge key={t} variant="outline" className={NOTICE_TONE_CLASSES.muted}>
+                {t}
+              </Badge>
+            ))}
+          </div>
+          {view.facts.length > 0 ? (
+            <ul className="space-y-0.5 text-xs">
+              {view.facts.map((f, i) => (
+                <li key={i} className="flex flex-wrap gap-x-2">
+                  <span>{f.text}</span>
+                  {f.at ? <span className="tabular-nums text-muted-foreground">{formatDateTime(f.at)} UTC</span> : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  )
+}
 
 // ── Una propuesta activa ────────────────────────────────────────────────────
 
