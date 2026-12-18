@@ -101,6 +101,14 @@ historial de git.
 Hoy **solo registra**: no hay guard que bloquee a quien no aceptó. Sumarlo sería un cambio de
 contrato para los clientes (un 403 posible en todas las pantallas) que hay que coordinar.
 
+## Contratos programados antes del endpoint
+
+A veces el panel se escribe contra un contrato acordado y no contra lo que el backend tiene hoy. Es
+el caso de `GET /admin/quote-requests/:id/customer-proposals-whatsapp` (AUT-211): el contrato vive en
+engram del backend (`sdd/aut-211-customer-proposals-whatsapp/contract`), y hasta que se despliegue el
+backend contesta 404 «Cannot GET», que el panel muestra como «no disponible» (→ `quote-proposals.md`).
+Si el endpoint final difiere del contrato, se corrige el schema de `~/lib/customer-proposals-whatsapp`.
+
 ## Al escribir un adapter
 
 1. **Preguntá primero si va contra la API hex o contra Postgres.** Es una decisión abierta (ver

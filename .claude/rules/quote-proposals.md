@@ -326,6 +326,38 @@ cerrado sólo se declara o corrige.
 - El tablero de `/leads/pedidos` sigue cerrando con `closeQuoteRequestFn` sin declarar (no pide la
   fecha del trabajo). `CloseFields` sigue siendo de él.
 
+## «Aviso por WhatsApp» al cliente sin cuenta (AUT-211, 2026-12-18)
+
+Desde AUT-211 el BACKEND le avisa solo al cliente de un pedido `web`/`whatsapp` que tiene propuestas
+(plantilla por la línea de clientes) y, cuando las pide (botón o mensaje al bot), le manda una tarjeta
+por propuesta activa con un botón al WhatsApp del taller. El panel **no manda ni reintenta nada**:
+sólo muestra en qué quedó, dentro de esta tarjeta («Aviso por WhatsApp»).
+
+Alcance: `src/lib/customer-proposals-whatsapp.ts` (schema, `customerProposalsWhatsappView`,
+`customerProposalsWhatsappErrorLabel`; testeado en `tests/customer-proposals-whatsapp.test.ts`),
+`getCustomerProposalsWhatsapp` en `src/server/backend.ts`, `getCustomerProposalsWhatsappFn` en
+`src/fn/quote-proposals.ts` y `CustomerProposalsWhatsappStatus` en `QuoteProposals.tsx`.
+
+- **Lee por HTTP**: `GET /admin/quote-requests/:id/customer-proposals-whatsapp` (`AdminGuard`).
+  Contrato en engram del backend (`sdd/aut-211-customer-proposals-whatsapp/contract`): se programó
+  ANTES de que el endpoint existiera. No hay lectura por SQL de `customer_proposals_notices`.
+- **Se pide en el cliente, al montar** (no en el loader), con «Actualizar»: el aviso avanza solo en la
+  cola del backend y la ficha no espera a un backend lento o sin desplegar.
+- **Nunca tira**: el server function devuelve `{ ok: false, error }`. 404 «Cannot GET» =
+  `CUSTOMER_PROPOSALS_WHATSAPP_UNAVAILABLE` («No disponible: falta desplegar AUT-211»); 404 con code =
+  pedido inexistente; cuerpo con otra forma = `…_BAD_RESPONSE`.
+- **Schema sin `.passthrough()`**: una clave fuera del contrato (un teléfono) no llega a la UI. Los
+  enums (`status`, `skipReason`, `acceptedVia`, `failure.stage/reason`) se aceptan como `string`: un
+  valor nuevo se ve como «Estado desconocido» o crudo, no rompe la tarjeta.
+- **Precedencia de la etiqueta**: `!channelApplies` → «No aplica»; sin aviso → «Apagado» (switch
+  apagado) o «Sin aviso»; si no, el estado del aviso (Enviando · Esperando que los pida · Entregado
+  con N y cómo las pidió · Falló con etapa, motivo y código de Twilio · Omitido con motivo · Dado de
+  baja). «Vencido» (pedido cerrado) y «Aviso apagado» son **etiquetas secundarias**: no pisan el
+  estado, para que un aviso que falló siga diciendo por qué después de cerrar el pedido.
+- **Los textos son del operador, no del cliente.** Lo que le llega a la persona lo arma el backend
+  (copys todavía a aprobar).
+- Orden de deploy: backend primero; con el panel antes, la tarjeta dice «No disponible» y nada más.
+
 ## Cómo verificar un cambio acá
 
 `pnpm typecheck`. El recorrido real (enviar, precargar, corregir, retirar,
