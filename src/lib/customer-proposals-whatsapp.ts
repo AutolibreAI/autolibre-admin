@@ -170,7 +170,7 @@ export function customerProposalsWhatsappView(state: CustomerProposalsWhatsappSt
     return {
       tone: 'muted',
       title: 'No aplica',
-      facts: [{ text: 'Pedido de la app: las propuestas le llegan por la app, no por este aviso', at: null }],
+      facts: [{ text: 'Pedido de la app sin WhatsApp: no marcó recibir los presupuestos por WhatsApp; le llegan por la app', at: null }],
       tags: [],
     }
   }

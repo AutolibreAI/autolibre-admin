@@ -74,6 +74,9 @@ const notice = (over: Record<string, unknown>) => ({ ...delivered.notice, ...ove
 test('canal app: «No aplica», gane lo que gane el resto', () => {
   const v = W.customerProposalsWhatsappView({ ...base, channelApplies: false, switchEnabled: false, notice: null })
   assert.equal(v.title, 'No aplica')
+  assert.deepEqual(v.facts, [
+    { text: 'Pedido de la app sin WhatsApp: no marcó recibir los presupuestos por WhatsApp; le llegan por la app', at: null },
+  ])
   assert.equal(v.tone, 'muted')
 })
 
