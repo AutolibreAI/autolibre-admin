@@ -98,6 +98,7 @@ const SKIP_REASON_LABELS: Record<string, string> = {
 const ACCEPTED_VIA_LABELS: Record<string, string> = {
   button: 'Las pidió con el botón',
   message: 'Las pidió por mensaje',
+  session: 'Se las mandamos directo, con la ventana de 24 h abierta',
 }
 
 const label = (map: Record<string, string>, value: string): string => map[value] ?? value
