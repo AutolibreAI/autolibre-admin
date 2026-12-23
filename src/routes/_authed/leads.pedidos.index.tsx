@@ -35,7 +35,6 @@ import {
   quoteAgeLabel,
 } from '~/components/QuoteRequestCells'
 import { QuoteRequestComposer } from '~/components/QuoteRequestComposer'
-import { whatsappOptInMock } from '~/mocks/quote-whatsapp-opt-in'
 import { QuoteBoard } from '~/components/QuoteBoard'
 import { directContactPartnerNames, type QuoteDirectContact } from '~/lib/quote-direct-contact'
 import { SearchInput } from '~/components/SearchInput'
@@ -557,8 +556,8 @@ function QuoteRow({ row, directContact }: { row: QuoteRequestListItem; directCon
             <Muted>sin cuenta</Muted>
           )}
         </div>
-        <div className="text-xs text-muted-foreground" title="Si la persona eligió avisos por WhatsApp al crear el pedido. El dato todavía no existe.">
-          Avisos WhatsApp: {whatsappOptInLabel(whatsappOptInMock(row.id))}
+        <div className="text-xs text-muted-foreground">
+          Avisos WhatsApp: {whatsappOptInLabel(row.channel, row.whatsappOptIn)}
         </div>
       </TableCell>
 

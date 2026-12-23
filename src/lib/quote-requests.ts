@@ -1040,6 +1040,12 @@ export interface QuoteRequestListItem {
    * «sin contactar»: el bot ya le mandó el acuse con el `AL-n`.
    */
   builtByBot: boolean
+  /**
+   * Lo que eligió en la app (`quote_requests.whatsapp_opt_in`): `true` los eligió,
+   * `false` dijo que no, `null` = no se le preguntó (o la base no tiene la
+   * columna). `null` nunca se lee como `false`. Se muestra con `whatsappOptInLabel`.
+   */
+  whatsappOptIn: boolean | null
 }
 
 /**
@@ -1529,12 +1535,14 @@ export type QuoteRequestSeries =
     }
 
 /**
- * "Avisos por WhatsApp" que eligió la persona al crear el pedido. `null` = sin
- * dato: pedidos viejos, canales sin la pregunta, o —hoy— todos, porque el
- * campo no existe (`~/mocks/quote-whatsapp-opt-in`).
+ * «Avisos por WhatsApp» de un pedido. Espeja `customerProposalsApplies` del
+ * backend (AUT-210): en `web` y `whatsapp` decide el canal, diga lo que diga la
+ * columna; en `app`, lo que eligió la persona (`null` = no se le preguntó).
  */
-export function whatsappOptInLabel(v: boolean | null): string {
-  return v === null ? 'sin dato' : v ? 'Sí' : 'No'
+export function whatsappOptInLabel(channel: string, optIn: boolean | null): string {
+  if (channel === 'web') return 'Sí, siempre (entró por web)'
+  if (channel === 'whatsapp') return 'Sí, siempre (entró por WhatsApp)'
+  return optIn === null ? 'sin dato' : optIn ? 'Sí' : 'No'
 }
 
 // ── Rubro de cada pedido (Estudio de proveedores) ────────────────────────────

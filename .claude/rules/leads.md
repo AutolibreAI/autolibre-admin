@@ -1703,6 +1703,16 @@ dijo» (cliente viejo, landing, pedido cargado a mano). Sólo lectura: lo escrib
 - Tests: `tests/quote-templates.test.ts` (node --test, con un hook que resuelve `~/`).
 - `partner_outreach` (template de Meta) no se tocó.
 
+### «Avisos por WhatsApp» — desde el 2026-12-23
+
+Listado y ficha, con `whatsappOptInLabel(channel, optIn)` (`~/lib/quote-requests`, testeado).
+
+- **Fuente**: `quote_requests.whatsapp_opt_in` (backend), con guard propio (`whatsappOptInSql`), no en
+  `READ_COLUMNS`. `null` = no se le preguntó, y **no es `false`**: «sin dato» ≠ «No».
+- **En `web` y `whatsapp` decide el canal**, no la columna: «Sí, siempre». En `app`, lo que eligió la persona.
+  Es la regla `customerProposalsApplies` del backend; si cambia allá, se cambia acá.
+- Dice si le CORRESPONDE el aviso, no si salió: eso es «Aviso por WhatsApp» (`quote-proposals.md`).
+
 ### Cambios del 2026-12-14 (`docs/resumen-14-12.md`)
 
 - **Cerrar como duplicado** volvió a la ficha (`QuoteDuplicateCloseCard`), APARTE de «Resultado y cierre»: no

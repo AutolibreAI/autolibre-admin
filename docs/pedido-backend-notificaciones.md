@@ -55,7 +55,7 @@ cabecera · la extensión sólo con confirmación de la persona.
 
 - [ ] `whatsapp` en `notification_channel` y el proveedor de envío (a definir).
 - [ ] Mail por Brevo: hoy el canal existe y nunca se usó.
-- [ ] `quote_requests.notify_whatsapp` boolean nullable (lo pregunta la app al crear el pedido).
+- [x] `quote_requests.whatsapp_opt_in` boolean nullable (`null` = no se le preguntó). Ya existe.
 
 ### 5. Deep link
 

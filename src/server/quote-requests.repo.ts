@@ -880,6 +880,7 @@ interface ListRow {
   uncontacted: boolean
   entered_manually: boolean
   built_by_bot: boolean
+  whatsapp_opt_in: boolean | null
   /** Sólo las trae `listQuoteRequests` (`listExtraColumns`); el detalle las lee aparte. */
   vehicle_text?: string | null
   response_count?: number | string | null
@@ -933,6 +934,7 @@ function mapListRow(r: ListRow): QuoteRequestListItem {
     uncontacted: r.uncontacted,
     enteredManually: r.entered_manually,
     builtByBot: r.built_by_bot,
+    whatsappOptIn: r.whatsapp_opt_in,
   }
 }
 
@@ -1121,14 +1123,30 @@ function sourceGroupSql(originAvailable: boolean): string {
   end`
 }
 
+/**
+ * Si la persona eligió avisos por WhatsApp al pedir (backend,
+ * `quote_requests.whatsapp_opt_in`), como expresión SQL para el listado y la
+ * ficha. NO va en `READ_COLUMNS`: apagaría toda `/leads/pedidos` en una base sin
+ * la columna; ahí sale `NULL`. `NULL` = no se le preguntó, que no es `false`.
+ */
+async function whatsappOptInSql(): Promise<string> {
+  const row = await sqlOne<{ ok: boolean }>(
+    `select exists (select 1 from information_schema.columns
+                    where table_schema = 'public' and table_name = 'quote_requests'
+                      and column_name = 'whatsapp_opt_in') as ok`,
+  )
+  return row?.ok === true ? 'qr.whatsapp_opt_in' : 'null::boolean'
+}
+
 async function listExtraColumns(): Promise<{ columns: string; proposalsAvailable: boolean }> {
-  const [row, proposalsAvailable, textSource] = await Promise.all([
+  const [row, proposalsAvailable, textSource, whatsappOptIn] = await Promise.all([
     sqlOne<{ has_files: boolean; has_origin: boolean }>(
       `select to_regclass('public.quote_request_files') is not null as has_files,
               to_regclass('ops.quote_request_origin') is not null as has_origin`,
     ),
     quoteProposalsAvailability(),
     vehicleTextSource(),
+    whatsappOptInSql(),
   ])
   // Con la 032, la columna del backend; sin ella, la tabla vieja de `ops`.
   const vehicleText =
@@ -1150,6 +1168,7 @@ async function listExtraColumns(): Promise<{ columns: string; proposalsAvailable
     proposalsAvailable,
     columns: `,
   ${photoCount} as photo_count,
+  ${whatsappOptIn} as whatsapp_opt_in,
   qr.location_address,
   qr.location_locality,
   ${vehicleText} as vehicle_text,
@@ -1502,8 +1521,10 @@ export async function findQuoteRequestDetail(
 ): Promise<QuoteRequestDetail | null> {
   void opts.signal
 
+  const whatsappOptIn = await whatsappOptInSql()
   const r = await sqlOne<DetailRow>(
     `select ${SELECT_COLUMNS},
+            ${whatsappOptIn} as whatsapp_opt_in,
             qr.updated_at,
             v.user_id as vehicle_owner_id,
             vu.email as vehicle_owner_email,

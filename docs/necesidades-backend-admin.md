@@ -359,7 +359,7 @@ una plantilla que no pase el schema (título de más de 25, horario al revés).
 (`QuoteTemplates`, con `{{codigo}}` obligatorio) como referencia de tono.
 
 **Dependencias:** "Configurar notificaciones desde el admin…" (motor, registro de envíos);
-"Pedidos (app): al crear el pedido, preguntar si quiere que le avisen por WhatsApp" (canal);
+el canal que eligió la persona ya se guarda en `quote_requests.whatsapp_opt_in`;
 "Pedidos: 'Contraté / No contraté'…" (la pregunta de cierre).
 
 **Preguntas abiertas:**
@@ -501,39 +501,10 @@ de la app", buscar por email. O Pedidos › "Cargar pedido" › "Vincular a un u
 **Lo que ya existe y reusaste:** `searchNotificationRecipients` / `listAppUsers` (búsqueda por
 email y nombre), `getQuoteRequestFn`.
 
-**Dependencias:** "Pedidos (app): al crear el pedido, preguntar si quiere que le avisen por
-WhatsApp" (misma ficha).
+**Dependencias:** ninguna.
 
 **Preguntas abiertas:**
 1. Al vincular, ¿la persona recibe en la app las propuestas que ya se le mandaron por WhatsApp?
-
----
-
-## Pedidos (app): al crear el pedido, preguntar si quiere que le avisen por WhatsApp
-
-**Estado del front:** Hecho contra mock.
-
-**Qué hiciste:** "Avisos por WhatsApp: Sí / No / sin dato" en la celda de contacto del listado de
-pedidos y al lado de "Tiene la app" en la ficha (`whatsappOptInLabel` en `src/lib/quote-requests.ts`).
-El mock (`src/mocks/quote-whatsapp-opt-in.ts`) devuelve "sin dato" para todos los pedidos, que es
-la verdad hoy: no se inventa un sí o un no sobre pedidos reales. Cuando exista la columna, llega como
-un campo más de la fila.
-
-**Cómo probarlo:** `pnpm dev`, Pedidos (columna de contacto) y cualquier ficha.
-
-**Necesidades de backend:**
-
-- [ ] **tabla o columna** — `quote_requests.notify_whatsapp` boolean nullable (null = sin dato,
-  pedidos viejos y canales sin la pregunta). Lo escribe la app al crear. **Bloquea el front: no.**
-- [ ] **endpoint de lectura** — sumarlo a lo que ya lee el panel de cada pedido. **Bloquea el
-  front: no.**
-
-**Lo que ya existe y reusaste:** `listQuoteRequestsFn`, `getQuoteRequestFn`.
-
-**Dependencias:** la usa "Notificaciones: … reglas de seguimiento…" para elegir canal.
-
-**Preguntas abiertas:**
-1. Para pedidos que entran por WhatsApp o web, ¿se asume "Sí"?
 
 ---
 
@@ -871,7 +842,6 @@ embudo) o el del proveedor? Sugerencia: el del dueño del pedido, con `provider_
 | Asignar pedidos manuales | búsqueda de usuarios | endpoint de lectura | no | P1 |
 | Asignar pedidos manuales | `users.phone` | tabla o columna | no | P1 |
 | Asignar pedidos manuales | vincular usuario | endpoint de escritura | sí | P1 |
-| Avisos por WhatsApp | `notify_whatsapp` | tabla o columna | no | P1 |
 | Estudio de proveedores | registro de matcheo | tabla o columna | sí (tasa) | P1 |
 | Estudio de proveedores | rendimiento por proveedor | endpoint de lectura | no | P2 |
 | Estudio de proveedores | vistas y clics de perfil | evento | no | P2 |
@@ -915,8 +885,9 @@ embudo) o el del proveedor? Sugerencia: el del dueño del pedido, con `provider_
    "Efecto" (crear pedido como acción). Una sola tabla de eventos de pedido.
 6. **`app_open`** — "Usuarios activos" y "Efecto" (apertura desde notificación con
    `fromNotificationId`).
-7. **Canal elegido por la persona** — "Avisos por WhatsApp", "Reglas de seguimiento" y
-   "Configurar notificaciones" (no existe el canal `whatsapp`). Se definen juntos.
+7. **Canal elegido por la persona** — la elección ya se guarda (`quote_requests.whatsapp_opt_in`).
+   Falta el canal `whatsapp` para usarla en "Reglas de seguimiento" y "Configurar notificaciones":
+   se definen juntos.
 8. **Búsqueda de usuarios** — "Asignar pedidos manuales" y el buscador de destinatarios de
    notificaciones. Un solo `GET /admin/users/search` con teléfono y patente, y `users.phone`
    cargado.
