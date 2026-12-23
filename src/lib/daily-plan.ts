@@ -341,7 +341,8 @@ export function buildDailyPlan(
       if (t) directContacts.push({ facts: f, noNetwork: false, tasks: [t] })
       continue
     }
-    if (f.activeProposals < DAILY_PLAN_ASK_CHOICE_AT) {
+    // Con taller elegido ya no se buscan talleres ni propuestas.
+    if (f.activeProposals < DAILY_PLAN_ASK_CHOICE_AT && !f.hasSelection) {
       const tasks = orderTasks(f)
       const entry = { facts: f, noNetwork: isNoNetwork(f), tasks }
       if (f.activeProposals === 0) noProposals.push(entry)
