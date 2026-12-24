@@ -28,6 +28,7 @@ const batchItemSchema = z.object({
   title: z.string().trim().min(1).max(BATCH_TITLE_MAX),
   body: z.string().trim().min(1).max(BATCH_BODY_MAX),
   refs: z.array(z.string()).max(20).default([]),
+  link: z.string().refine(isBatchLink, 'INVALID_BATCH_LINK').nullable().default(null),
 })
 
 export const enqueueCsvBatchSchema = z
@@ -43,6 +44,32 @@ export const enqueueCsvBatchSchema = z
       ctx.addIssue({ code: 'custom', path: ['items'], message: 'Hay una persona repetida.' })
   })
 export type EnqueueCsvBatchInput = z.infer<typeof enqueueCsvBatchSchema>
+
+/** Una carga del CSV: un lote por instante de envío. Entran todos o ninguno. */
+export const enqueueCsvBatchesSchema = z
+  .object({
+    label: z.string().trim().min(1, 'Poné un nombre al envío.').max(120),
+    targetAction: z.enum(EFFECT_ACTIONS).nullable(),
+    batches: z
+      .array(
+        z.object({
+          /** Nace con la vista previa: reintentar con los mismos ids no repite el push. */
+          batchId: z.uuid(),
+          /** `AAAA-MM-DD HH:MM`, hora de pared de Argentina. `null` = sale ahora. */
+          sendAt: z.string().refine(isSendAt, 'INVALID_SEND_AT').nullable(),
+          items: z.array(batchItemSchema).min(1),
+        }),
+      )
+      .min(1),
+  })
+  .superRefine((v, ctx) => {
+    const issue = (message: string) => ctx.addIssue({ code: 'custom', path: ['batches'], message })
+    if (v.batches.reduce((n, b) => n + b.items.length, 0) > BATCH_MAX_ITEMS) issue('BATCH_TOO_LARGE')
+    if (new Set(v.batches.map((b) => b.batchId)).size !== v.batches.length) issue('DUPLICATE_BATCH_ID')
+    if (new Set(v.batches.map((b) => b.sendAt)).size !== v.batches.length) issue('DUPLICATE_SEND_AT')
+    if (v.batches.some((b) => new Set(b.items.map((i) => i.userId)).size !== b.items.length)) issue('DUPLICATE_BATCH_USER')
+  })
+export type EnqueueCsvBatchesInput = z.infer<typeof enqueueCsvBatchesSchema>
 
 /** Sin Fotomultas: el texto lo arma el servidor. `userIds` vacío = todos los pendientes con dispositivo o sin él. */
 export const sendSinfotomultasSchema = z.object({
@@ -179,8 +206,12 @@ export type BatchRowIssue =
   | 'body_too_long'
   | 'duplicate'
   | 'invalid_target'
+  | 'invalid_link'
+  | 'invalid_send_at'
+  | 'send_at_in_past'
 
-export const BATCH_ROW_ISSUE_LABELS: Record<BatchRowIssue, string> = {
+/** `null` = texto pendiente de aprobación (AUT-202). */
+export const BATCH_ROW_ISSUE_LABELS: Record<BatchRowIssue, string | null> = {
   user_not_found: 'El usuario no existe',
   invalid_user_id: 'El user_id no es un uuid',
   title_empty: 'Falta el título',
@@ -189,23 +220,37 @@ export const BATCH_ROW_ISSUE_LABELS: Record<BatchRowIssue, string> = {
   body_too_long: `Cuerpo de más de ${BATCH_BODY_MAX} caracteres`,
   duplicate: 'Persona repetida (se manda la primera fila)',
   invalid_target: 'Objetivo desconocido',
+  invalid_link: null,
+  invalid_send_at: null,
+  send_at_in_past: null,
 }
 
 export interface BatchPreviewRow extends BatchCsvRow {
   user: ResolvedUser | null
+  /** `AAAA-MM-DD HH:MM`, hora de Argentina. `null` = sale ahora (o la fecha es inválida). */
+  sendAt: string | null
   issues: Array<BatchRowIssue>
   /** Se puede mandar (sin problemas). Sin dispositivo se manda igual por CSV a Brevo, no por push. */
   ok: boolean
   hasToken: boolean
 }
 
+/** `AAAA-MM-DD HH:MM` en Argentina: mismo formato que `sendAt`, así se comparan como texto. */
+const ARGENTINA_WALL_CLOCK = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'America/Argentina/Buenos_Aires',
+  dateStyle: 'short',
+  timeStyle: 'short',
+})
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 export function previewBatchRows(
   rows: ReadonlyArray<BatchCsvRow>,
   users: { byId: ReadonlyMap<string, ResolvedUser>; byEmail: ReadonlyMap<string, ResolvedUser> },
+  now: Date = new Date(),
 ): Array<BatchPreviewRow> {
   const seen = new Set<string>()
+  const nowInArgentina = ARGENTINA_WALL_CLOCK.format(now)
   return rows.map((r) => {
     const issues: Array<BatchRowIssue> = []
     let user: ResolvedUser | null = null
@@ -219,11 +264,18 @@ export function previewBatchRows(
     if (r.body === '') issues.push('body_empty')
     else if ([...r.body].length > BATCH_BODY_MAX) issues.push('body_too_long')
     if (r.target && !(EFFECT_ACTIONS as ReadonlyArray<string>).includes(r.target)) issues.push('invalid_target')
-    if (user) {
-      if (seen.has(user.id)) issues.push('duplicate')
-      seen.add(user.id)
+    if (r.link !== null && !isBatchLink(r.link)) issues.push('invalid_link')
+    const parsed = parseSendAt(r.sendDate, r.sendTime)
+    const sendAt = parsed.ok ? parsed.sendAt : null
+    if (!parsed.ok) issues.push('invalid_send_at')
+    else if (sendAt !== null && sendAt <= nowInArgentina) issues.push('send_at_in_past')
+    // La misma persona puede venir en varias fechas: repetida es en el MISMO instante.
+    if (user && parsed.ok) {
+      const key = `${user.id} ${sendAt ?? ''}`
+      if (seen.has(key)) issues.push('duplicate')
+      seen.add(key)
     }
-    return { ...r, user, issues, ok: issues.length === 0, hasToken: (user?.pushTokens ?? 0) > 0 }
+    return { ...r, user, sendAt, issues, ok: issues.length === 0, hasToken: (user?.pushTokens ?? 0) > 0 }
   })
 }
 
@@ -243,7 +295,21 @@ export function batchTargetFromRows(rows: ReadonlyArray<Pick<BatchPreviewRow, 't
 
 /** Lo que se le manda al servidor: sólo filas sin problemas. */
 export function batchItemsFromPreview(rows: ReadonlyArray<BatchPreviewRow>): EnqueueCsvBatchInput['items'] {
-  return rows.filter((r) => r.ok && r.user).map((r) => ({ userId: r.user!.id, title: r.title, body: r.body, refs: [] }))
+  return rows.filter((r) => r.ok && r.user).map((r) => ({ userId: r.user!.id, title: r.title, body: r.body, refs: [], link: r.link }))
+}
+
+/** Las filas sin problemas, en un lote por instante: primero lo que sale ahora, después por fecha. */
+export function groupBatches(rows: ReadonlyArray<BatchPreviewRow>, newId: () => string): EnqueueCsvBatchesInput['batches'] {
+  const byInstant = new Map<string | null, Array<BatchPreviewRow>>()
+  for (const r of rows) {
+    if (!r.ok) continue
+    const group = byInstant.get(r.sendAt)
+    if (group) group.push(r)
+    else byInstant.set(r.sendAt, [r])
+  }
+  return [...byInstant]
+    .sort(([a], [b]) => (a ?? '').localeCompare(b ?? ''))
+    .map(([sendAt, group]) => ({ batchId: newId(), sendAt, items: batchItemsFromPreview(group) }))
 }
 
 /** Para mandar por mail (Brevo) a quienes no tienen dispositivo: nombre, mail y el texto armado. */
