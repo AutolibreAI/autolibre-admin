@@ -74,3 +74,50 @@ test('brevoRows: sólo los que tienen mail', () => {
   assert.equal(r.rows.length, 1)
   assert.deepEqual(r.header, ['nombre', 'email', 'titulo', 'cuerpo', 'referencia'])
 })
+
+// ── Fecha, hora y link por fila (AUT-202) ───────────────────────────────────
+
+const LINK = 'https://wa.me/5491100000000?text=Hola%2C%20quiero%20cotizar%20%C3%A1&x=A+b'
+
+test('parseBatchCsv: el encabezado del piloto trae fecha, hora y link; lo de más se ignora', () => {
+  const { rows, missing } = B.parseBatchCsv(
+    `fecha_envio,hora,user_id,titulo,cuerpo,objetivo,patente,segmento,aviso\n29/12/2026,10:00,${U1},Hola,Chau,"${LINK}",AA000AA,demo,1\n`,
+  )
+  assert.deepEqual(missing, [])
+  assert.deepEqual(rows, [
+    { line: 2, userId: U1, email: null, title: 'Hola', body: 'Chau', target: null, link: LINK, sendDate: '29/12/2026', sendTime: '10:00' },
+  ])
+})
+
+test('parseBatchCsv: objetivo es link sólo si empieza con http:// o https://; también vale la columna link', () => {
+  const objetivo = (value: string) => B.parseBatchCsv(`user_id,titulo,cuerpo,objetivo\n${U1},a,b,${value}\n`).rows[0]!
+  assert.deepEqual([objetivo('fines_claim').target, objetivo('fines_claim').link], ['fines_claim', null])
+  assert.deepEqual([objetivo('http://wa.me/1').target, objetivo('http://wa.me/1').link], [null, 'http://wa.me/1'])
+  assert.deepEqual([objetivo('cualquiera').target, objetivo('cualquiera').link], ['cualquiera', null])
+
+  const both = B.parseBatchCsv(`user_id,titulo,cuerpo,objetivo,link\n${U1},a,b,fines_claim,${LINK}\n`).rows[0]!
+  assert.deepEqual([both.target, both.link], ['fines_claim', LINK])
+  const plain = B.parseBatchCsv(`user_id,titulo,cuerpo\n${U1},a,b\n`).rows[0]!
+  assert.deepEqual([plain.link, plain.sendDate, plain.sendTime], [null, null, null])
+})
+
+test('parseSendAt: DD/MM/AAAA y HH:MM a hora de pared, las dos o ninguna', () => {
+  assert.deepEqual(B.parseSendAt('29/12/2026', '10:00'), { ok: true, sendAt: '2026-12-29 10:00' })
+  assert.deepEqual(B.parseSendAt('29/02/2028', '23:59'), { ok: true, sendAt: '2028-02-29 23:59' })
+  assert.deepEqual(B.parseSendAt(null, null), { ok: true, sendAt: null })
+  for (const [date, time] of [
+    ['31/02/2027', '10:00'], ['29/02/2027', '10:00'], ['00/01/2027', '10:00'], ['01/13/2027', '10:00'], ['2026-12-29', '10:00'], ['1/1/2027', '10:00'],
+    ['29/12/2026', '25:00'], ['29/12/2026', '10:60'], ['29/12/2026', '9:00'], ['29/12/2026', null], [null, '10:00'],
+  ] as const)
+    assert.deepEqual(B.parseSendAt(date, time), { ok: false }, `${date} ${time}`)
+})
+
+test('isBatchLink: sólo https://wa.me/ con algo, hasta 500 y sin espacios', () => {
+  assert.equal(B.isBatchLink(LINK), true)
+  assert.equal(B.isBatchLink('https://wa.me/' + '1'.repeat(486)), true)
+  for (const bad of [
+    '', 'http://wa.me/1', 'https://wa.me', 'https://wa.me/', 'https://wa.me.evil.com/1', 'https://wa.me@evil.com/1',
+    'https://evil.com/wa.me/1', 'whatsapp://send', 'https://wa.me/1?text=a b', 'https://wa.me/1\n', 'https://wa.me/' + '1'.repeat(487),
+  ])
+    assert.equal(B.isBatchLink(bad), false, bad)
+})

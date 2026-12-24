@@ -10,12 +10,13 @@ import { EFFECT_ACTIONS, type EffectAction } from '~/lib/notification-effect'
  * por eso aparece en Notificaciones › Envíos.
  *
  * Dos orígenes: Sin Fotomultas (el texto lo arma el servidor con los datos de
- * cada patente) y un CSV con `user_id` (o `email`), `titulo`, `cuerpo` y
- * `objetivo` opcional.
+ * cada patente) y un CSV con `user_id` (o `email`), `titulo`, `cuerpo` y, si
+ * hace falta, `objetivo`, `link`, `fecha_envio` y `hora` (migración 058).
  */
 
 export const BATCH_TITLE_MAX = 25
 export const BATCH_BODY_MAX = 90
+export const BATCH_LINK_MAX = 500
 export const BATCH_MAX_ITEMS = 10_000
 export const BATCH_SOURCES = ['sinfotomultas', 'csv'] as const
 export type BatchSource = (typeof BATCH_SOURCES)[number]
@@ -68,6 +69,11 @@ export interface BatchCsvRow {
   title: string
   body: string
   target: string | null
+  /** Lo que abre el aviso al tocarlo, tal cual vino: se valida con `isBatchLink`. */
+  link: string | null
+  /** Tal cual vinieron: se validan con `parseSendAt`. */
+  sendDate: string | null
+  sendTime: string | null
 }
 
 const norm = (s: string) =>
@@ -83,6 +89,9 @@ const HEADERS = {
   title: ['titulo', 'title'],
   body: ['cuerpo', 'body', 'mensaje', 'texto'],
   target: ['objetivo', 'target'],
+  link: ['link'],
+  sendDate: ['fecha_envio'],
+  sendTime: ['hora'],
 } as const
 
 /** Lee el CSV. Exige `titulo`, `cuerpo` y `user_id` o `email`. */
@@ -96,6 +105,9 @@ export function parseBatchCsv(text: string): { rows: Array<BatchCsvRow>; missing
     title: col(HEADERS.title),
     body: col(HEADERS.body),
     target: col(HEADERS.target),
+    link: col(HEADERS.link),
+    sendDate: col(HEADERS.sendDate),
+    sendTime: col(HEADERS.sendTime),
   }
   const missing: Array<string> = []
   if (idx.userId === -1 && idx.email === -1) missing.push('user_id o email')
@@ -103,15 +115,52 @@ export function parseBatchCsv(text: string): { rows: Array<BatchCsvRow>; missing
   if (idx.body === -1) missing.push('cuerpo')
   if (missing.length > 0) return { rows: [], missing }
   const cell = (r: Array<string>, i: number) => (i === -1 ? '' : (r[i] ?? '').trim())
-  const rows = table.slice(1).map((r, i) => ({
-    line: i + 2,
-    userId: cell(r, idx.userId) || null,
-    email: cell(r, idx.email).toLowerCase() || null,
-    title: cell(r, idx.title),
-    body: cell(r, idx.body),
-    target: cell(r, idx.target) || null,
-  }))
+  const rows = table.slice(1).map((r, i) => {
+    // `objetivo` tiene doble lectura: una URL es el link; lo demás, la métrica.
+    const objective = cell(r, idx.target)
+    const objectiveIsLink = /^https?:\/\//i.test(objective)
+    return {
+      line: i + 2,
+      userId: cell(r, idx.userId) || null,
+      email: cell(r, idx.email).toLowerCase() || null,
+      title: cell(r, idx.title),
+      body: cell(r, idx.body),
+      target: objectiveIsLink ? null : objective || null,
+      link: cell(r, idx.link) || (objectiveIsLink ? objective : null),
+      sendDate: cell(r, idx.sendDate) || null,
+      sendTime: cell(r, idx.sendTime) || null,
+    }
+  })
   return { rows, missing }
+}
+
+/**
+ * El link de un aviso: sólo WhatsApp. Misma regla que `INVALID_BATCH_LINK` en la
+ * 058. El string nunca se decodifica ni se rearma: viaja byte a byte.
+ */
+export function isBatchLink(link: string): boolean {
+  return /^https:\/\/wa\.me\/\S+$/.test(link) && [...link].length <= BATCH_LINK_MAX
+}
+
+/**
+ * `DD/MM/AAAA` + `HH:MM` → `AAAA-MM-DD HH:MM`, hora de pared de Argentina. NO se
+ * convierte a un instante acá: lo hace Postgres, para no depender de la zona del
+ * navegador. Las dos o ninguna; ninguna (`sendAt: null`) = sale ahora.
+ */
+export function parseSendAt(date: string | null, time: string | null): { ok: true; sendAt: string | null } | { ok: false } {
+  if (date === null && time === null) return { ok: true, sendAt: null }
+  const d = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(date ?? '')
+  if (!d || time === null) return { ok: false }
+  const sendAt = `${d[3]}-${d[2]}-${d[1]} ${time}`
+  return isSendAt(sendAt) ? { ok: true, sendAt } : { ok: false }
+}
+
+/** `AAAA-MM-DD HH:MM` de una fecha que existe (el 31/02 no). */
+function isSendAt(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2} ([01]\d|2[0-3]):[0-5]\d$/.test(value)) return false
+  const day = value.slice(0, 10)
+  const parsed = new Date(`${day}T00:00:00Z`)
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day
 }
 
 export interface ResolvedUser {
