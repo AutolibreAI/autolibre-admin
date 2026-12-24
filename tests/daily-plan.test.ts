@@ -101,6 +101,19 @@ test('secciones y admin', () => {
   assert.equal(plan.adminLoose[0].kind, 'duplicate_phone')
 })
 
+test('con taller elegido no se piden más propuestas; la limpieza sigue', () => {
+  const chosen = facts({ id: 'e', activeProposals: 1, hasSelection: true, ageDays: 20, aiTopScore: 0.3 })
+  const plan = P.buildDailyPlan([chosen, facts({ id: 'f', activeProposals: 0, hasSelection: true })], [])
+  assert.equal(plan.noProposals.length, 0)
+  assert.equal(plan.fewProposals.length, 0)
+  assert.deepEqual(
+    plan.admin.map((x) => [x.facts.id, x.tasks.map((t) => t.kind)]),
+    [['e', ['misclassified', 'stale']]],
+  )
+  // Sin elección, el mismo pedido sí entra.
+  assert.equal(P.buildDailyPlan([{ ...chosen, hasSelection: false }], []).fewProposals.length, 1)
+})
+
 test('estados rotan y el avance cuenta', () => {
   assert.equal(P.nextTaskState('pending'), 'in_progress')
   assert.equal(P.nextTaskState('in_progress'), 'done')

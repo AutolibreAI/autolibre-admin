@@ -54,6 +54,15 @@ test('mensajes según el caso', () => {
   assert.match(sinTaller, /no conseguimos mecánicos de tu zona/)
 })
 
+test('con taller elegido: nombra al taller, no una propuesta', () => {
+  const msg = F.buildFollowupMessage(
+    { nombre: 'LAURA', group: 'prop', pedidos: [order(1, { proposals: [{ id: 'p', partnerId: 'x', name: 'Taller Uno S.A.' }], elegido: 'Taller Uno S.A.' })] },
+    '2026-11-25',
+  )
+  assert.ok(msg.includes('Vi que elegiste a Taller Uno S.A. ¿Ya te hicieron el trabajo?'))
+  assert.equal(msg.includes('propuesta'), false)
+})
+
 test('enviado: todos los pedidos; pedido nuevo si falta uno', () => {
   const [c] = F.buildFollowupContacts([order(1, { sentAt: '2026-11-20T10:00:00Z' }), order(2, { fecha: '2026-11-23' })], '2026-11-25')
   assert.equal(c!.sent, false)

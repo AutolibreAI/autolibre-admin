@@ -193,7 +193,7 @@ export function buildFollowupMessage(c: Pick<FollowupContact, 'nombre' | 'pedido
   if (p.proposals.length > 0) {
     const ts = talleres(p)
     if (p.elegido)
-      return `${hola} ${yo} Te escribo por ${ref}${qtxt}. Vi que elegiste la propuesta de ${p.elegido.replace(/[.]+$/, '')}. ¿Ya te hicieron el trabajo? Contame cómo te fue.`
+      return `${hola} ${yo} Te escribo por ${ref}${qtxt}. Vi que elegiste a ${p.elegido.replace(/[.]+$/, '')}. ¿Ya te hicieron el trabajo? Contame cómo te fue.`
     if (daysBetween(p.fecha, today) <= 3)
       return `${hola} ${yo} Te escribo por ${ref}${qtxt}. ¿Pudiste ver ${ts.length > 1 ? `las propuestas de ${joinY(ts)}` : `la propuesta de ${ts[0]}`}? Si querés que te ayude a elegir o tenés alguna duda, decime.`
     const lleg = ts.length > 1 ? `Te habían llegado ${ts.length} propuestas (${joinY(ts)})` : `Te había llegado una propuesta de ${ts[0]}`
