@@ -366,3 +366,8 @@ cerrar búsqueda, reintentar con el mismo `sendId`, cada code en su fila) necesi
 el backend `feat/quote-proposals` levantado (`npm run start:dev`) contra DEV con
 0120–0122, y verificar por SQL lo que quedó. Contra producción: la tarjeta
 explica, las escrituras devuelven la sentinela sin fetch.
+
+## El promedio de reseñas es uno solo (2026-12-24)
+
+`{{calificacion}}` promediaba TODAS las reseñas del partner. Ahora sale de `partnerRatingColumns`
+(`~/server/partner-reviews.repo`), la misma definición que la ficha y los listados → `.claude/rules/partner-reviews.md`.

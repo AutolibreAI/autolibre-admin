@@ -2,6 +2,17 @@ import { AlertTriangle, MessageCircle } from 'lucide-react'
 import { formatInt } from '~/lib/format'
 import { Badge } from '~/components/ui/badge'
 import { quoteStatusLabel, quoteWhatsAppUrl, type QuoteRequestListItem } from '~/lib/quote-requests'
+import { provenanceSource } from '~/lib/quote-user-flow'
+import {
+  followupTone,
+  quoteActionLabel,
+  quoteActionReason,
+  quoteOutcomeChip,
+  quoteProposalsChip,
+  type QuoteChipTone,
+  type QuoteNextAction,
+} from '~/lib/quote-next-action'
+import { cn } from '~/lib/utils'
 
 /**
  * Las piezas que el listado y el detalle de pedidos comparten. Viven acá y no
@@ -27,6 +38,83 @@ export function QuoteStatusBadge({ status }: { status: string }) {
     <Badge variant="outline" className={STATUS_STYLES[status] ?? 'border-border'}>
       {quoteStatusLabel(status)}
     </Badge>
+  )
+}
+
+const TONE_STYLES: Record<QuoteChipTone, string> = {
+  red: 'border-status-red/30 bg-status-red-bg text-status-red',
+  yellow: 'border-status-yellow/30 bg-status-yellow-bg text-status-yellow',
+  violet: 'border-status-violet/30 bg-status-violet-bg text-status-violet',
+  green: 'border-status-green/20 bg-status-green-bg text-status-green',
+  neutral: 'border-border bg-secondary text-foreground',
+}
+
+const actionStyle = (a: QuoteNextAction): string =>
+  a.kind === 'close' ? 'border-transparent bg-action text-white' : TONE_STYLES[a.kind === 'insist' ? 'yellow' : followupTone(a.milestone)]
+
+const outcomeWord = (o: 'hired' | 'not_hired') => (o === 'hired' ? 'Contrató' : 'No contrató')
+
+/**
+ * Qué pasó con el pedido y qué hay que hacer, para la lista y el tablero: las
+ * propuestas (un solo chip, con color por cantidad), los demás datos y, aparte,
+ * UNA acción (`~/lib/quote-next-action`).
+ */
+export function QuoteStateChips({
+  row,
+  action,
+  directContact,
+}: {
+  row: QuoteRequestListItem
+  action: QuoteNextAction | null
+  directContact: boolean
+}) {
+  const closed = row.status === 'closed'
+  const proposals = quoteProposalsChip(row.responseCount ?? row.proposalsCount, { closed, directContact })
+  const outcome = quoteOutcomeChip(
+    row.userOutcome,
+    row.userOutcome ? provenanceSource(row.userOutcomeSource, row.userId !== null) : null,
+    row.outcome,
+  )
+  const data = 'border-border bg-card font-normal text-foreground'
+
+  return (
+    <div className="flex flex-col items-start gap-1.5">
+      <div className="flex flex-wrap gap-1">
+        {closed ? (
+          <Badge variant="outline" className="border-border bg-card text-muted-foreground">
+            Cerrado
+          </Badge>
+        ) : null}
+        {proposals ? (
+          <Badge variant="outline" className={TONE_STYLES[proposals.tone]} title={`En el backend: ${quoteStatusLabel(row.status)}`}>
+            {proposals.label}
+          </Badge>
+        ) : null}
+        {row.hasSelection ? (
+          <Badge variant="outline" className={data}>
+            Eligió
+          </Badge>
+        ) : null}
+        {outcome?.kind === 'agreed' ? (
+          <Badge variant="outline" className={data}>
+            {outcomeWord(outcome.outcome)} · {outcome.source}
+          </Badge>
+        ) : outcome?.kind === 'differ' ? (
+          <Badge
+            variant="outline"
+            className={TONE_STYLES.red}
+            title={`Cliente: ${outcomeWord(outcome.client)}. Equipo: ${outcomeWord(outcome.team)}.`}
+          >
+            Difieren
+          </Badge>
+        ) : null}
+      </div>
+      {action ? (
+        <Badge variant="outline" className={cn(actionStyle(action), 'font-semibold')} title={quoteActionReason(action)}>
+          {quoteActionLabel(action)}
+        </Badge>
+      ) : null}
+    </div>
   )
 }
 

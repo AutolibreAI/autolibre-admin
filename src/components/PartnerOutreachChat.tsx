@@ -239,7 +239,7 @@ function Bubble({
           muted && 'opacity-70',
         )}
       >
-        <p className="whitespace-pre-wrap break-words">{body}</p>
+        <p className="whitespace-pre-wrap wrap-anywhere">{body}</p>
         <p className="mt-0.5 text-[11px] text-muted-foreground">
           {formatDateTimeBuenosAires(m.createdAt)}
           {!inbound && m.sentByName ? ` · ${m.sentByName}` : ''}

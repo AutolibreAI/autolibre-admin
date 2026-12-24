@@ -16,6 +16,8 @@ import { sourcerLabel } from '~/lib/team'
 import { PageHeader, SsrTag } from '~/components/PageHeader'
 import { PublicProfileLink } from '~/components/PublicProfileLink'
 import { PartnerFicha } from '~/components/PartnerFicha'
+import { listPartnerReviewsFn } from '~/fn/partner-reviews'
+import { PartnerReviewsCard } from '~/components/PartnerReviews'
 import { PartnerSealsCard } from '~/components/PartnerSeals'
 import { PartnerMembersCard } from '~/components/PartnerMembersCard'
 import { Button } from '~/components/ui/button'
@@ -28,7 +30,7 @@ import type { PartnerServicesView, ServiceItem } from '~/lib/catalog'
 export const Route = createFileRoute('/_authed/partners/$partnerId')({
   loader: async ({ params, abortController }) => {
     const signal = abortController.signal
-    const [view, members, claimCodes, subscriptions, sourcer, freePlanNotice, packages, referrals, seals] = await Promise.all([
+    const [view, members, claimCodes, subscriptions, sourcer, freePlanNotice, packages, referrals, seals, reviews] = await Promise.all([
       getPartnerServicesView({ data: params, signal }).catch((cause: unknown) => {
         if (cause instanceof Error && cause.message.startsWith('NOT_FOUND:')) return null
         throw cause
@@ -50,10 +52,12 @@ export const Route = createFileRoute('/_authed/partners/$partnerId')({
       getReferralRedemptionsFn({ data: { partnerId: params.partnerId }, signal }).catch(() => null),
       // Sellos (0178 del backend). Sin la 0178: `{ available: false }`; si la lectura falla, `null` y la tarjeta lo dice.
       listPartnerSealsFn({ data: { partnerId: params.partnerId }, signal }).catch(() => null),
+      // Reseñas de la app. Si la lectura falla, `null` y la tarjeta lo dice.
+      listPartnerReviewsFn({ data: { partnerId: params.partnerId }, signal }).catch(() => null),
     ])
 
     if (!view) throw notFound()
-    return { ...view, members, claimCodes, subscriptions, sourcer, freePlanNotice, packages, referrals, seals }
+    return { ...view, members, claimCodes, subscriptions, sourcer, freePlanNotice, packages, referrals, seals, reviews }
   },
 
   head: ({ loaderData }) => ({
@@ -181,6 +185,9 @@ function PartnerServicesEditor() {
         haría que arreglar una y no la otra sea el resultado normal.
       */}
       <PartnerFicha partner={view.partner} subscriptions={view.subscriptions} />
+
+      {/* Lo que opinaron los clientes, con el mismo promedio que la app. Sólo lectura. */}
+      <PartnerReviewsCard result={view.reviews} />
 
       {/* Paquetes de trabajos (044): cargar, ver saldo y anular. */}
       <PartnerPackagesCard partnerId={view.partner.id} view={view.packages} />

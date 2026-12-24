@@ -67,7 +67,7 @@ está mal.
 | **Seguros** | `insurances` | Real. 16 pólizas vivas en producción, 3 vencen en <30 días. |
 | **Multas** | `vehicle_fine_syncs` + `fines` | Real. 51 vehículos con multas consultadas, 38 con deuda, ~$69M adeudados. Ver abajo. |
 | **Contactos** | — | No hay tabla. Ver abajo. |
-| **Financiación** | — | El producto no existe. |
+| **Financiación** | `inquiries` | Real desde el 2026-12-24: las consultas de la web (`FN-n`). |
 | **Pedidos** | `quote_requests` | Real desde el 2026-09-14, **pero la tabla no existe en producción** (el bounded context `quotes/` del backend no está desplegado). En DEV hay 2 filas. La pestaña lo detecta con un guard y lo dice; no muestra datos de ejemplo. Ver abajo. |
 
 ## Por qué existen dos pestañas sin datos
@@ -1734,3 +1734,38 @@ Listado y ficha, con `whatsappOptInLabel(channel, optIn)` (`~/lib/quote-requests
 - **Despacho › «Otros talleres»** ordenados por distancia (km del backend; si no, Haversine contra
   `quoteMapLocation`), con «Cubre el rubro / en parte / no cubre». El rubro que cuenta es el del backend, que ya
   usa los servicios corregidos a mano (0155) si los hay.
+
+### Cambios del 2026-12-24 (`docs/resumen-24-12.md`)
+
+- **Ficha.** «Mensajes para copiar» es la última sección y arranca plegada. En «Resultado y cierre» hay dos botones
+  al mismo nivel, «Cargar resultado y cerrar…» y «Cerrar como duplicado…» (`DuplicateCloseForm`); abrir uno esconde
+  el otro. `QuoteDuplicateCloseCard` se borró. Con el pedido **cerrado**, «Estado y resultado» sube y Clasificación,
+  Despacho y Propuestas arrancan plegadas. El orden se decide con el estado con el que se ABRIÓ (`useClosedLayout`):
+  reordenar al cerrar desmontaría el aviso de éxito.
+- **«Fue» sin taller** (`HiredWorkshopField`, `~/lib/quote-user-flow`): sin elegida ni atribución ni contacto
+  directo, pregunta «¿A qué taller fue?». Propuesta → se elige ANTES de cerrar (HTTP); proveedor de la red →
+  `attributePartnerFee`; «de afuera» → renglón en la nota; «No sé» → se cierra igual. En un pedido cerrado no se
+  ofrecen propuestas de afuera (no hay dónde guardarlas). El tablero lee el contexto al abrir
+  (`getQuoteHiredWorkshopContextFn`): `selectedProposalName` `undefined` es «no se sabe».
+- **Los pasos no son atómicos**: taller → monto → declaración → cierre. `QUOTE_RESOLVE_PARTIAL:<pasos>|<error>` dice
+  qué entró, y «Reintentar» manda sólo el resto.
+- **«Editar datos»**: `editQuoteRequestProblems` dice por campo por qué «Guardar» está apagado. El panel se cierra
+  apenas guarda; releer la ficha y reconocer la patente van en segundo plano (antes trababan el formulario hasta 30 s).
+  El monto usa `parseAmount`: con `type=number`, «180.000» se guardaba como 180.
+- **Listado y tablero** (`~/lib/quote-next-action`, `QuoteStateChips`): un solo chip de
+  propuestas con color (sin propuestas rojo · 1 amarillo · 2 violeta · 3 verde; «Cerrado» aparte), chips de datos, y UNA acción en los abiertos: Cerrar (ya se declaró, o 21 días hábiles) → Insistir a
+  talleres (sin propuestas, 1 día hábil) → Hacer seguimiento (3, 7 y 14 días hábiles; se apaga con un envío de la 041
+  posterior al hito; día 3 violeta · 7 amarillo · 14 rojo). El reloj arranca en la primera propuesta ACTIVA, en la creación si no tiene, o en el contacto
+  directo. La acción se calcula en el server function DESPUÉS de leer: por eso la consulta trae hasta 5000 filas y el
+  corte de 500 va al final. Es una lectura: no toca estados, columnas del tablero, Seguimiento ni Plan del día (que
+  cuentan distinto).
+- La columna «Propuestas» de la lista se sacó: repetía el chip «N propuestas» de Estado. `sort=responses` sigue
+  aceptándose en la URL, y el filtro por cantidad queda.
+- **Días hábiles** (`~/lib/business-days`): los feriados se editan a mano en `NATIONAL_HOLIDAYS`. **2027 tiene sólo
+  los de fecha fija**: completar cuando argentina.gob.ar lo publique.
+- **«Contratados»** (`/leads/pedidos/contratados`, `~/lib/quote-hired`): el universo es el de Liquidaciones
+  (`loadFeeFacts` + `classifyFeeJobs`); no se escribe una segunda definición. `listHiredExtras` sólo completa canal,
+  patente, moneda, pagado y si la cuenta es admin. Montos vacíos = «sin dato», ARS y USD separados, y cada total dice
+  sobre cuántos pedidos. Única escritura: asignar taller, con `PartnerFeeAttributeForm` (compartido con Liquidaciones).
+- **Financiación y Seguros** (`~/lib/inquiries`, `public.inquiries`): `FN-n` y `SG-n`, sólo lectura. CUIT y sexo NO
+  viajan en el listado: los pide `getFinancingInquirySensitiveFn` (POST) por fila.

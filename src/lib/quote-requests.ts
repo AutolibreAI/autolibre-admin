@@ -3,6 +3,7 @@ import { directContactInputSchema, type QuoteDirectContact } from '~/lib/quote-d
 import { canonicalWhatsAppDigits } from '~/lib/partners'
 import { MAX_CATEGORY_SLUGS, multiSelectParam } from '~/lib/catalog'
 import { QUOTE_SOURCE_GROUPS } from '~/lib/quote-source'
+import { QUOTE_ACTION_FILTERS, type QuoteActionFilter, type QuoteNextAction } from '~/lib/quote-next-action'
 import type { GrowthUnit } from '~/lib/ops'
 
 /**
@@ -349,6 +350,9 @@ export const QUOTE_OUTCOME_FILTERS = ['all', ...QUOTE_REQUEST_OUTCOMES, 'unasked
 export type QuoteOutcomeFilter = (typeof QUOTE_OUTCOME_FILTERS)[number]
 
 /** Cada clave mapea a una expresión cerrada en `SORT_COLUMNS` de `quote-requests.repo.ts`. */
+/** Cuántas filas viajan a la lista y al tablero. */
+export const QUOTE_LIST_LIMIT = 500
+
 export const QUOTE_SORT_KEYS = [
   'createdAt',
   'code',
@@ -364,6 +368,7 @@ export const QUOTE_SORT_KEYS = [
   'toContact',
   'toAnswer',
   'notes',
+  'action',
 ] as const
 export type QuoteSortKey = (typeof QUOTE_SORT_KEYS)[number]
 
@@ -394,6 +399,8 @@ export const quoteRequestSearchSchema = z.object({
   quoteOutcome: z.enum(QUOTE_OUTCOME_FILTERS).catch('all').default('all'),
   /** Sólo abiertos, sin `contacted_at`, con más de `QUOTE_UNCONTACTED_AFTER_HOURS`. */
   quoteUncontacted: z.coerce.boolean().catch(false).default(false),
+  /** Qué hay que hacer hoy (`quoteNextAction`). `none` = sin nada pendiente. */
+  quoteAction: z.enum(QUOTE_ACTION_FILTERS).catch('all').default('all'),
   /**
    * Flujo de la persona incompleto: respondido, sin `user_outcome` y no
    * cancelado por ella, con cuenta o sin ella (desde 2026-11-25) — a quién hay que llamar para completar en su
@@ -952,6 +959,39 @@ export const updateQuoteRequestSchema = z.object({
 }).superRefine(checkTimingDate)
 export type UpdateQuoteRequestInput = z.infer<typeof updateQuoteRequestSchema>
 
+export type EditQuoteRequestField = 'contactPhone' | 'description' | 'plate' | 'declaredAmount' | 'preferredDate' | 'campaign'
+
+/**
+ * Por qué «Editar datos» no puede guardar, por campo. Las mismas reglas que
+ * `updateQuoteRequestSchema` y los SP, dichas ANTES de apretar «Guardar».
+ * `timing`/`campaign` en `null` = esta base no los puede escribir: no traban.
+ */
+export function editQuoteRequestProblems(f: {
+  contactPhone: string
+  description: string
+  plate: string
+  plateRequired: boolean
+  declaredAmount: string
+  amountValid: boolean
+  timing: { timing: string; preferredDate: string } | null
+  campaign: string | null
+}): Partial<Record<EditQuoteRequestField, string>> {
+  const out: Partial<Record<EditQuoteRequestField, string>> = {}
+  if (f.contactPhone.trim() === '') out.contactPhone = 'Falta el teléfono.'
+  else if (f.contactPhone.trim().length > 40) out.contactPhone = 'El teléfono tiene hasta 40 caracteres.'
+  if (f.plate.replace(/[^A-Za-z0-9]/g, '').length > 7) out.plate = 'La patente tiene hasta 7 letras y números.'
+  else if (f.plateRequired && f.plate.replace(/[^A-Za-z0-9]/g, '') === '')
+    out.plate = 'Falta la patente: el pedido es de una cuenta de AutoLibre y ahí es obligatoria.'
+  if (f.description.trim() === '') out.description = 'Falta qué necesita.'
+  else if (f.description.trim().length > 2000) out.description = 'Qué necesita tiene hasta 2000 caracteres.'
+  if (!f.amountValid) out.declaredAmount = 'El monto no se entiende. Escribilo como 180.000 o 180000.'
+  if (f.timing && f.timing.timing === 'date' && f.timing.preferredDate === '')
+    out.preferredDate = 'Falta la fecha de «Para cuándo».'
+  if (f.campaign !== null && normalizeQuoteCampaign(f.campaign).length > QUOTE_CAMPAIGN_MAX)
+    out.campaign = `La campaña tiene hasta ${QUOTE_CAMPAIGN_MAX} caracteres.`
+  return out
+}
+
 // ── Tipos de salida ─────────────────────────────────────────────────────────
 
 export interface QuoteRequestListItem {
@@ -1046,6 +1086,14 @@ export interface QuoteRequestListItem {
    * columna). `null` nunca se lee como `false`. Se muestra con `whatsappOptInLabel`.
    */
   whatsappOptIn: boolean | null
+  /** Sólo en el listado (la ficha los lee aparte): la primera propuesta ACTIVA. */
+  firstProposalAt: string | null
+  /** La persona (o el equipo en su nombre) eligió una propuesta. */
+  hasSelection: boolean
+  /** Quién cargó `userOutcome`. `null` = no se sabe (ver `provenanceSource`). */
+  userOutcomeSource: 'user' | 'operator' | null
+  /** Último envío guardado en Seguimiento (041). */
+  followupSentAt: string | null
 }
 
 /**
@@ -1417,6 +1465,10 @@ export type QuoteRequestsListResult =
       proposalsAvailable: boolean
       /** «Contacto directo» (054) de las filas que lo son, por id de pedido. */
       directContacts: Record<string, QuoteDirectContact>
+      /** La acción de hoy de cada fila que tiene una, por id de pedido. */
+      actions: Record<string, QuoteNextAction>
+      /** Cuántos por acción, con los DEMÁS filtros aplicados. */
+      actionCounts: Record<QuoteActionFilter, number>
     }
 
 export type QuoteRequestDetailResult =

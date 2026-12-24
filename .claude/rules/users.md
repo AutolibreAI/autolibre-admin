@@ -241,3 +241,8 @@ Vehículos → `/vehiculos/listado`.
 
 Las que sí son link llevan anillo de foco. No es cosmético: pasan a ser destinos de tabulación, y un
 foco invisible deja a quien navega con teclado sin saber dónde está parado.
+
+## «Lo que opinan los talleres» (2026-12-24)
+
+La ficha muestra `customer_ratings` en sólo lectura, con la aclaración de que la app lo muestra recién con 3
+calificaciones → `.claude/rules/partner-reviews.md`.

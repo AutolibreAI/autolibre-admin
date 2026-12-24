@@ -143,3 +143,12 @@ La pantalla dice qué falta y no escribe nada (`PARTNER_FEES_UNAVAILABLE`).
 
 - `docs/pedido-backend-liquidaciones-proveedores.md`: elegir la propuesta en pedidos cerrados y
   atribuir los que no tienen propuesta (para retirar la tabla parche).
+
+## «Contratados» usa estos mismos trabajos (2026-12-24)
+
+`/leads/pedidos/contratados` reusa `loadFeeFacts` y `classifyFeeJobs`: si cambia el universo acá, cambia allá. El
+formulario de asignar proveedor vive en `~/components/PartnerFeeAttributeForm` y lo usan las dos.
+
+**Cuentas admin**: `INTERNAL_PREDICATE` mira el dominio del mail (`ops.excluded_email_domains`), no el rol, así que
+los pedidos de cuentas `role = 'admin'` con otro dominio cuentan como trabajos. Al 2026-12-24 son AL-1259 y AL-1037
+(18 trabajos, 16 sin ellos). «Contratados» los marca; Liquidaciones no los distingue.

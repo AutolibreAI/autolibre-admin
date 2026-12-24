@@ -30,12 +30,13 @@ import { SortHeader } from '~/components/SortHeader'
 import { QUOTE_SOURCE_GROUPS, QUOTE_SOURCE_GROUP_LABELS, quoteSourceGroupLabel } from '~/lib/quote-source'
 import { QuoteRequestsUnavailable } from '~/components/QuoteRequestsUnavailable'
 import {
-  QuoteStatusBadge,
+  QuoteStateChips,
   QuoteVehicleWarnings,
   quoteAgeLabel,
 } from '~/components/QuoteRequestCells'
 import { QuoteRequestComposer } from '~/components/QuoteRequestComposer'
 import { QuoteBoard } from '~/components/QuoteBoard'
+import { QUOTE_ACTIONS, QUOTE_ACTION_LABELS, type QuoteActionFilter, type QuoteNextAction } from '~/lib/quote-next-action'
 import { directContactPartnerNames, type QuoteDirectContact } from '~/lib/quote-direct-contact'
 import { SearchInput } from '~/components/SearchInput'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '~/components/ui/table'
@@ -102,6 +103,10 @@ export const Route = createFileRoute('/_authed/leads/pedidos/')({
   component: Pedidos,
 })
 
+/** Recuadro oscuro: con el borde gris no se leían como botones. */
+const HEADER_LINK =
+  'inline-flex h-8 items-center rounded-md border border-action bg-card px-3 text-sm font-medium text-foreground outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring'
+
 function Pedidos() {
   const result = Route.useLoaderData()
   const search = Route.useSearch()
@@ -120,7 +125,7 @@ function Pedidos() {
     )
   }
 
-  const { rows, summary, proposalsAvailable, directContacts } = result
+  const { rows, summary, proposalsAvailable, directContacts, actions, actionCounts } = result
 
   // `resetScroll: false`: tocar un chip no tiene por qué mandarte al tope — mismo
   // arreglo que `partners.cobertura.tsx`.
@@ -135,6 +140,7 @@ function Pedidos() {
     search.quoteSources.length > 0 ||
     search.quoteOutcome !== 'all' ||
     search.quoteUncontacted ||
+    search.quoteAction !== 'all' ||
     search.quoteIncompleteFlow ||
     search.quoteShowDuplicates ||
     (proposalsAvailable && search.quoteMaxProposals !== undefined)
@@ -156,27 +162,33 @@ function Pedidos() {
             {/* Cómo terminó cada pedido, todos los canales, con CSV. → `leads.pedidos.resolucion.tsx` */}
             <Link
               to="/leads/pedidos/plan"
-              className="inline-flex h-8 items-center rounded-md border border-border px-3 text-sm text-muted-foreground hover:text-foreground"
+              className={HEADER_LINK}
             >
               Plan del día
             </Link>
             <Link
               to="/leads/pedidos/seguimiento"
-              className="inline-flex h-8 items-center rounded-md border border-border px-3 text-sm text-muted-foreground hover:text-foreground"
+              className={HEADER_LINK}
             >
               Seguimiento
             </Link>
             <Link
               to="/leads/pedidos/resolucion"
-              className="inline-flex h-8 items-center rounded-md border border-border px-3 text-sm text-muted-foreground hover:text-foreground"
+              className={HEADER_LINK}
             >
               Resolución
             </Link>
             <Link
               to="/leads/pedidos/cierres"
-              className="inline-flex h-8 items-center rounded-md border border-border px-3 text-sm text-muted-foreground hover:text-foreground"
+              className={HEADER_LINK}
             >
               Cierres y disputas
+            </Link>
+            <Link
+              to="/leads/pedidos/contratados"
+              className={HEADER_LINK}
+            >
+              Contratados
             </Link>
             <QuoteRequestComposer />
             <SsrTag>ssr: full</SsrTag>
@@ -208,6 +220,43 @@ function Pedidos() {
       </div>
 
       <SummaryTiles summary={summary} />
+
+      {/*
+        Para arrancar el día: qué hay que hacer con cada pedido abierto. Los
+        números respetan los demás filtros. Elegir una acción deja el orden por
+        acción, y si se estaban mirando cerrados pasa a abiertos (un cerrado no
+        tiene acción).
+      */}
+      <div className="mt-5">
+        <FilterGroup label="Qué hay que hacer" onClear={search.quoteAction !== 'all' ? () => setSearch({ quoteAction: 'all' }) : undefined}>
+          {([...QUOTE_ACTIONS, 'none'] as const satisfies ReadonlyArray<QuoteActionFilter>).map((a) => (
+            <Chip
+              key={a}
+              active={search.quoteAction === a}
+              onClick={() =>
+                setSearch(
+                  search.quoteAction === a
+                    ? { quoteAction: 'all' }
+                    : {
+                        quoteAction: a,
+                        ...(search.quoteStatus === 'closed' || search.quoteStatus === 'cancelled_by_user'
+                          ? { quoteStatus: 'open' as const }
+                          : {}),
+                      },
+                )
+              }
+            >
+              {a === 'none' ? 'Sin acción' : QUOTE_ACTION_LABELS[a]} ({formatInt(actionCounts[a])})
+            </Chip>
+          ))}
+          <Chip
+            active={search.sort === 'action'}
+            onClick={() => setSearch(search.sort === 'action' ? { sort: 'createdAt', dir: 'desc' } : { sort: 'action', dir: 'asc' })}
+          >
+            Ordenar por acción
+          </Chip>
+        </FilterGroup>
+      </div>
 
       <div className="mb-4 mt-5 flex flex-wrap items-end gap-5">
         <SearchInput
@@ -351,7 +400,7 @@ function Pedidos() {
       </div>
 
       {board ? (
-        <QuoteBoard rows={rows} directContacts={directContacts} />
+        <QuoteBoard rows={rows} directContacts={directContacts} actions={actions} />
       ) : rows.length === 0 ? (
         <p className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground">
           {summary.total === 0
@@ -369,7 +418,6 @@ function Pedidos() {
                 <TableHead>Origen</TableHead>
                 <Sort label="Contacto" sortKey="contact" search={search} />
                 <Sort label="Vehículo" sortKey="plate" search={search} />
-                <Sort label="Propuestas" sortKey="responses" search={search} align="right" firstClick="desc" />
                 <TableHead>Descripción</TableHead>
                 <Sort label="Zona" sortKey="location" search={search} />
                 <Sort label="Monto declarado" sortKey="declaredAmount" search={search} align="right" firstClick="desc" />
@@ -382,7 +430,7 @@ function Pedidos() {
             </TableHeader>
             <TableBody>
               {rows.map((r) => (
-                <QuoteRow key={r.id} row={r} directContact={directContacts[r.id] ?? null} />
+                <QuoteRow key={r.id} row={r} directContact={directContacts[r.id] ?? null} action={actions[r.id] ?? null} />
               ))}
             </TableBody>
           </Table>
@@ -471,13 +519,21 @@ function Muted({ children = '—' }: { children?: string }) {
   return <span className="text-muted-foreground/50">{children}</span>
 }
 
-function QuoteRow({ row, directContact }: { row: QuoteRequestListItem; directContact: QuoteDirectContact | null }) {
+function QuoteRow({
+  row,
+  directContact,
+  action,
+}: {
+  row: QuoteRequestListItem
+  directContact: QuoteDirectContact | null
+  action: QuoteNextAction | null
+}) {
   const cancelledByUser = row.closeReasonCode === 'cancelled_by_user'
 
   return (
     <TableRow className={cn(row.status === 'closed' && 'opacity-70')}>
       {/* Angosta a pedido (2026-12-09): la fecha parte en dos renglones en vez de estirar la columna. */}
-      <TableCell className="w-28 min-w-28 max-w-32 align-top">
+      <TableCell className="w-28 min-w-28 max-w-32 whitespace-normal align-top">
         <Link
           to="/leads/pedidos/$quoteRequestId"
           params={{ quoteRequestId: row.id }}
@@ -511,8 +567,8 @@ function QuoteRow({ row, directContact }: { row: QuoteRequestListItem; directCon
         <div className="text-xs text-muted-foreground">{quoteAgeLabel(row.ageHours)}</div>
       </TableCell>
 
-      <TableCell>
-        <QuoteStatusBadge status={row.status} />
+      <TableCell className="min-w-44 align-top">
+        <QuoteStateChips row={row} action={action} directContact={directContact !== null} />
         {row.closeReasonCode ? (
           <div className={cn('mt-1 text-xs', cancelledByUser ? 'text-foreground' : 'text-muted-foreground')}>
             {quoteCloseReasonLabel(row.closeReasonCode)}
@@ -584,11 +640,6 @@ function QuoteRow({ row, directContact }: { row: QuoteRequestListItem; directCon
         ) : (
           <div className="text-xs text-muted-foreground/70">sin vehículo</div>
         )}
-      </TableCell>
-
-      {/* Propuestas ACTIVAS cargadas; `—` = esta base no tiene 0120–0122 del backend. */}
-      <TableCell className="text-right tabular-nums">
-        {row.responseCount === null ? <Muted /> : row.responseCount === 0 ? <Muted>0</Muted> : formatInt(row.responseCount)}
       </TableCell>
 
       <TableCell className="max-w-[18rem]" title={row.description}>

@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from 'react'
 import { useRouter } from '@tanstack/react-router'
-import { CheckCheck, Copy, MessageSquarePlus } from 'lucide-react'
+import { CheckCheck, MessageSquarePlus } from 'lucide-react'
 import {
   addQuoteRequestInternalNoteFn,
   closeQuoteRequestFn,
@@ -94,8 +94,8 @@ type RunFn = ReturnType<typeof useQuoteAction>['run']
  * `contacted` NO cambió: lo siguen usando el tablero, el listado («Sin
  * contactar») y las métricas de tiempo hasta contactado.
  *
- * Cerrar vive en «Resultado y cierre» (`QuoteUserOutcomeCard`) y, aparte, en
- * «Cerrar como duplicado» (`QuoteDuplicateCloseCard`).
+ * Cerrar vive en «Resultado y cierre» (`QuoteUserOutcomeCard`), que también
+ * tiene el botón «Cerrar como duplicado…» (`DuplicateCloseForm`).
  */
 export function QuoteRequestActions({
   quoteRequestId,
@@ -143,39 +143,9 @@ export function QuoteRequestActions({
  * duplicados en ningún lado (si algún día lo hace, tiene que comparar también la
  * ubicación).
  *
- * Lo usan la ficha (`QuoteDuplicateCloseCard`) y el tablero (`DuplicateCloseForm`
- * dentro del recuadro de cierre): un solo camino.
+ * Lo usan la ficha (su propio botón adentro de «Resultado y cierre», desde el
+ * 2026-12-24) y el tablero (dentro del recuadro de cierre): un solo camino.
  */
-export function QuoteDuplicateCloseCard({
-  quoteRequestId,
-  publicNumber,
-  status,
-}: {
-  quoteRequestId: string
-  publicNumber: number
-  status: string
-}) {
-  const [doneText, setDoneText] = useState<string | null>(null)
-  if (!isOpen(status) && !doneText) return null
-  return (
-    <Card className="mb-4">
-      <CardContent className="pt-6">
-        {doneText ? (
-          <p role="status" className="text-xs text-status-green">
-            {doneText}
-          </p>
-        ) : (
-          <DuplicateCloseForm
-            quoteRequestId={quoteRequestId}
-            publicNumber={publicNumber}
-            onDone={setDoneText}
-          />
-        )}
-      </CardContent>
-    </Card>
-  )
-}
-
 export function DuplicateCloseForm({
   quoteRequestId,
   publicNumber,
@@ -185,12 +155,11 @@ export function DuplicateCloseForm({
   quoteRequestId: string
   publicNumber: number
   onDone: (text: string) => void
-  /** En el tablero: volver a las otras opciones del recuadro. */
-  onCancel?: () => void
+  /** Volver a las otras opciones (los dos botones de la ficha, el recuadro del tablero). */
+  onCancel: () => void
 }) {
   const router = useRouter()
   const codeId = useId()
-  const [expanded, setExpanded] = useState(onCancel !== undefined)
   const [original, setOriginal] = useState('')
   const [resolved, setResolved] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
@@ -249,22 +218,6 @@ export function DuplicateCloseForm({
     }
   }
 
-  if (!expanded)
-    return (
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <FormTitle>¿Es un duplicado o una prueba?</FormTitle>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Se cierra sin resultado y deja de contar en métricas, en el seguimiento y en el Plan del día.
-          </p>
-        </div>
-        <Button type="button" size="sm" variant="outline" className="gap-1.5" onClick={() => setExpanded(true)}>
-          <Copy className="size-3.5" aria-hidden />
-          Cerrar como duplicado…
-        </Button>
-      </div>
-    )
-
   return (
     <div className="space-y-3">
       <div>
@@ -315,8 +268,7 @@ export function DuplicateCloseForm({
           disabled={busy}
           onClick={() => {
             if (confirming) setConfirming(false)
-            else if (onCancel) onCancel()
-            else setExpanded(false)
+            else onCancel()
           }}
         >
           {confirming ? 'Volver' : 'Cancelar'}

@@ -16,8 +16,9 @@ import { Link, Outlet, createFileRoute } from '@tanstack/react-router'
  * "Talleres" (los `leads` del marketplace), "Seguros" (`insurances` por vencer),
  * "Multas" (`fines` por vehículo consultado) y "Pedidos" (`quote_requests` —
  * escrita contra la tabla real, que al 2026-09-14 existe en DEV y todavía no en
- * producción; la pestaña lo dice con un guard, no con datos de ejemplo). Las
- * otras dos son pestañas "todavía no" A PROPÓSITO: la decisión
+ * producción; la pestaña lo dice con un guard, no con datos de ejemplo). Desde
+ * el 2026-12-24 «Financiación» también (`inquiries`, las consultas de la web).
+ * «Contactos» es una pestaña "todavía no" A PROPÓSITO: la decisión
  * fue mostrarlas, no esconderlas hasta que existan, para que quede a la vista
  * qué líneas hay como plan y qué falta para cada una. Ver `.claude/rules/leads.md`.
  *
@@ -45,7 +46,7 @@ const TABS: ReadonlyArray<Tab> = [
   { to: '/leads/seguros', label: 'Seguros' },
   { to: '/leads/multas', label: 'Multas' },
   { to: '/leads/contactos', label: 'Contactos', soon: true },
-  { to: '/leads/financiacion', label: 'Financiación', soon: true },
+  { to: '/leads/financiacion', label: 'Financiación' },
   { to: '/leads/talleres', label: 'Talleres' },
 ]
 

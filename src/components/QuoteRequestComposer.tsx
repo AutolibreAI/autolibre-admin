@@ -9,6 +9,7 @@ import {
 } from '~/lib/quote-requests'
 import { createQuoteRequestFn } from '~/fn/quote-requests'
 import { listPartnerOptionsFn } from '~/fn/partners'
+import { parseAmount } from '~/lib/amounts'
 import { MultiSelect } from '~/components/MultiSelect'
 import { readableDirectContactError } from '~/lib/quote-direct-contact'
 import type { PartnerOption } from '~/lib/partners'
@@ -181,9 +182,10 @@ export function QuoteRequestComposer() {
     setVehicleNote(null)
 
     try {
-      const amount = declaredAmount.trim() === '' ? undefined : Number(declaredAmount)
-      if (amount !== undefined && (!Number.isFinite(amount) || amount < 0)) {
-        setError('El monto tiene que ser un número, 0 o más.')
+      // «180.000» son ciento ochenta mil, como en el resto del panel.
+      const amount = declaredAmount.trim() === '' ? undefined : (parseAmount(declaredAmount) ?? NaN)
+      if (amount !== undefined && Number.isNaN(amount)) {
+        setError('El monto no se entiende. Escribilo como 180.000 o 180000.')
         return
       }
 
@@ -514,9 +516,9 @@ export function QuoteRequestComposer() {
                 </label>
                 <Input
                   id="qrc-amount"
-                  type="number"
-                  min={0}
-                  step="0.01"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="180.000"
                   value={declaredAmount}
                   disabled={busy}
                   onChange={(e) => setDeclaredAmount(e.currentTarget.value)}

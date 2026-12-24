@@ -1,3 +1,5 @@
+import { listCustomerRatingsFn } from '~/fn/partner-reviews'
+import { CustomerRatingsCard } from '~/components/PartnerReviews'
 import { Link, createFileRoute, notFound } from '@tanstack/react-router'
 import { AlertTriangle, ArrowLeft, ArrowRight, Car, CheckCircle2, ShieldAlert } from 'lucide-react'
 import {
@@ -31,6 +33,9 @@ export const Route = createFileRoute('/_authed/usuarios/$userId')({
    * ahí es el primer pintado de la sesión.
    */
   loader: async ({ params, abortController }) => {
+    // Lo que opinaron los talleres va aparte: si falla, `null` y la tarjeta lo
+    // dice. Un id que no es uuid lo resuelve el 404 de abajo.
+    const ratingsPromise = listCustomerRatingsFn({ data: params, signal: abortController.signal }).catch(() => null)
     const detail = await getAppUser({
       data: params,
       signal: abortController.signal,
@@ -45,7 +50,7 @@ export const Route = createFileRoute('/_authed/usuarios/$userId')({
     })
 
     if (!detail) throw notFound()
-    return detail
+    return { ...detail, customerRatings: await ratingsPromise }
   },
 
   head: ({ loaderData }) => ({
@@ -234,6 +239,10 @@ function UserDetailScreen() {
           <Notifications user={user} />
           <OwnedPartners user={user} />
         </div>
+      </div>
+
+      <div className="mt-4">
+        <CustomerRatingsCard result={user.customerRatings} />
       </div>
 
       <div className="mt-4">

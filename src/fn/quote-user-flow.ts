@@ -2,14 +2,16 @@ import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import { QUOTE_REQUESTS_UNAVAILABLE, closeQuoteRequestSchema, quoteRequestIdSchema } from '~/lib/quote-requests'
 import {
-  QUOTE_RESOLVE_PARTIAL,
+  resolvePartialMessage,
   declareQuoteUserOutcomeOnBehalfSchema,
   selectQuoteProposalOnBehalfSchema,
+  type QuoteHiredWorkshopContext,
+  type QuoteResolveStep,
   type QuoteUserFlowProvenance,
 } from '~/lib/quote-user-flow'
 import { declareQuoteUserOutcomeOnBehalf, selectQuoteProposalOnBehalf } from '~/server/backend'
 import { closeQuoteRequest, quoteRequestsAvailability } from '~/server/quote-requests.repo'
-import { getQuoteUserFlowProvenance } from '~/server/quote-user-flow.repo'
+import { getQuoteHiredWorkshopContext, getQuoteUserFlowProvenance } from '~/server/quote-user-flow.repo'
 import { requestSignal } from '~/server/request'
 import { setQuoteFinalAmountSchema } from '~/lib/quote-final-amount'
 import { setQuoteFinalAmount } from '~/server/quote-final-amount.repo'
@@ -70,12 +72,13 @@ export const declareQuoteUserOutcomeOnBehalfFn = createServerFn({ method: 'POST'
  * Orden: primero la declaración (HTTP), después el cierre (SP de la 011). El
  * backend acepta la declaración con el pedido cerrado, pero al revés no: si se
  * cerrara primero y fallara la declaración, el reintento ya no podría cerrar
- * nada y quedaría la mitad. No son atómicas (una es HTTP, la otra SQL): si la
- * declaración entra y el cierre falla, el error lleva `QUOTE_RESOLVE_PARTIAL`
- * y la UI reintenta SÓLO el cierre.
+ * nada y quedaría la mitad.
  *
- * Desde el 2026-12-14 (053) también viaja, con «Fue», cuánto pagó y qué le
- * hicieron (`finalAmount`): se escribe antes que todo lo demás.
+ * Con «Fue» viajan además a qué taller (2026-12-24: la propuesta elegida o la
+ * atribución de Liquidaciones) y cuánto pagó (053). El taller va PRIMERO: el
+ * backend no deja elegir una propuesta en un pedido cerrado. El orden es
+ * `QUOTE_RESOLVE_STEPS`; no son atómicos, así que si uno falla el error dice
+ * qué ya se guardó (`QUOTE_RESOLVE_PARTIAL`) y la UI reintenta SÓLO el resto.
  */
 export const resolveQuoteRequestSchema = z
   .object({
@@ -90,11 +93,17 @@ export const resolveQuoteRequestSchema = z
      * handler que sea uno de los talleres pasados.
      */
     directPartnerId: z.uuid().optional(),
+    /**
+     * «¿A qué taller fue?» (2026-12-24), cuando no había elegida ni atribuido:
+     * una propuesta del pedido (se marca elegida) o un proveedor de la red.
+     */
+    workshop: z.union([z.strictObject({ proposalId: z.uuid() }), z.strictObject({ partnerId: z.uuid() })]).optional(),
   })
   .superRefine((v, ctx) => {
     if (v.finalAmount && v.finalAmount.quoteRequestId !== v.quoteRequestId)
       ctx.addIssue({ code: 'custom', path: ['finalAmount'], message: 'El monto es de otro pedido.' })
-    if (!v.declaration && !v.close && !v.finalAmount && !v.directPartnerId) ctx.addIssue({ code: 'custom', message: 'No hay nada para guardar.' })
+    if (v.workshop && v.directPartnerId) ctx.addIssue({ code: 'custom', path: ['workshop'], message: 'El taller viaja una sola vez.' })
+    if (!v.declaration && !v.close && !v.finalAmount && !v.directPartnerId && !v.workshop) ctx.addIssue({ code: 'custom', message: 'No hay nada para guardar.' })
     if (v.declaration && v.declaration.quoteRequestId !== v.quoteRequestId)
       ctx.addIssue({ code: 'custom', path: ['declaration'], message: 'La declaración es de otro pedido.' })
     if (v.close && v.close.quoteRequestId !== v.quoteRequestId)
@@ -108,30 +117,48 @@ export const resolveQuoteRequestFn = createServerFn({ method: 'POST' })
   .handler(async ({ data, context }): Promise<{ declared: boolean; closed: boolean }> => {
     const signal = requestSignal()
     await assertQuoteRequestsAvailable(signal)
-    // Primero el monto (SQL de `ops`, idempotente y sin depender del estado): si
-    // falla, todavía no pasó nada más.
-    if (data.directPartnerId) {
-      const dc = await readDirectContact(data.quoteRequestId)
-      if (!dc || !dc.partners.some((p) => p.id === data.directPartnerId))
-        throw new Error('DIRECT_CONTACT_PARTNER_MISMATCH: ese taller no es uno de los que se le pasaron')
-      await attributePartnerFee(
-        { quoteRequestId: data.quoteRequestId, partnerId: data.directPartnerId, note: 'Contacto directo' },
-        context.user.id,
-      )
-    }
-    if (data.finalAmount) await setQuoteFinalAmount(data.finalAmount, context.user.id)
-    let declared = false
-    if (data.declaration) {
-      await declareQuoteUserOutcomeOnBehalf(data.declaration, { signal })
-      declared = true
-    }
-    if (data.close) {
+    const saved: Array<QuoteResolveStep> = []
+    const step = async (name: QuoteResolveStep, run: () => Promise<unknown>) => {
       try {
-        await closeQuoteRequest(data.close, context.user.id, { signal })
+        await run()
+        saved.push(name)
       } catch (cause) {
-        if (!declared) throw cause
-        throw new Error(`${QUOTE_RESOLVE_PARTIAL}${cause instanceof Error ? cause.message : String(cause)}`)
+        if (saved.length === 0) throw cause
+        throw new Error(resolvePartialMessage(saved, cause))
       }
     }
-    return { declared, closed: Boolean(data.close) }
+
+    const { directPartnerId, workshop, finalAmount, declaration, close } = data
+    if (directPartnerId)
+      await step('workshop', async () => {
+        const dc = await readDirectContact(data.quoteRequestId)
+        if (!dc || !dc.partners.some((p) => p.id === directPartnerId))
+          throw new Error('DIRECT_CONTACT_PARTNER_MISMATCH: ese taller no es uno de los que se le pasaron')
+        await attributePartnerFee(
+          { quoteRequestId: data.quoteRequestId, partnerId: directPartnerId, note: 'Contacto directo' },
+          context.user.id,
+        )
+      })
+    if (workshop)
+      await step('workshop', () =>
+        'proposalId' in workshop
+          ? selectQuoteProposalOnBehalf(data.quoteRequestId, workshop.proposalId, { signal })
+          : attributePartnerFee(
+              { quoteRequestId: data.quoteRequestId, partnerId: workshop.partnerId, note: 'Cargado al cerrar el pedido' },
+              context.user.id,
+            ),
+      )
+    if (finalAmount) await step('finalAmount', () => setQuoteFinalAmount(finalAmount, context.user.id))
+    if (declaration) await step('declaration', () => declareQuoteUserOutcomeOnBehalf(declaration, { signal }))
+    if (close) await step('close', () => closeQuoteRequest(close, context.user.id, { signal }))
+    return { declared: Boolean(declaration), closed: Boolean(close) }
+  })
+
+/** Lo que necesita «¿A qué taller fue?»: se pide al ABRIR el formulario, en la ficha y en el tablero. */
+export const getQuoteHiredWorkshopContextFn = createServerFn({ method: 'GET' })
+  .middleware([adminMiddleware])
+  .validator(quoteRequestIdSchema)
+  .handler(async ({ data }): Promise<QuoteHiredWorkshopContext> => {
+    await assertQuoteRequestsAvailable(requestSignal())
+    return getQuoteHiredWorkshopContext(data.quoteRequestId)
   })

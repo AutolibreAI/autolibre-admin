@@ -1,6 +1,8 @@
 import '@tanstack/react-start/server-only'
 import { applicationLogoUrl } from '~/lib/application-logo'
 
+import { partnerRatingColumns, partnerReviewsAvailable } from './partner-reviews.repo'
+import { partnerRating } from '~/lib/partner-reviews'
 import { sql, sqlOne, withTransaction } from './db'
 import { sourcersByApplication, teamAvailable } from './team.repo'
 import {
@@ -690,6 +692,8 @@ interface PartnerRow {
   longitude: string | number | null
   created_at: Date
   vehicle_types: Array<string> | null
+  rating_sum: number | null
+  rating_count: number | null
 }
 
 /**
@@ -705,6 +709,9 @@ const PARTNER_SORT_COLUMNS: Record<PartnerListSortKey, string> = {
   name: 'name',
   zone: 'coverage_zone',
   status: 'status',
+  // Con el redondeo de lo que se muestra; sin reseñas es NULL y va al final.
+  rating: 'round(rating_sum::numeric / nullif(rating_count, 0), 1)',
+  reviews: 'nullif(rating_count, 0)',
 }
 
 /**
@@ -739,6 +746,7 @@ export async function listPartners(
   void opts.signal
 
   const orderBy = PARTNER_SORT_COLUMNS[search.sort]
+  const ratingColumns = partnerRatingColumns('p.id', await partnerReviewsAvailable())
 
   const rows = await sql<PartnerRow>(
     `SELECT * FROM (
@@ -761,7 +769,8 @@ export async function listPartners(
                 SELECT 1 FROM partner_services x WHERE x.partner_id = p.id
               ) AS invisible,
               -- Tipos de vehículo de la solicitud de alta (sin solicitud = NULL).
-              (SELECT a.vehicle_types FROM partner_applications a WHERE a.id = p.application_id) AS vehicle_types
+              (SELECT a.vehicle_types FROM partner_applications a WHERE a.id = p.application_id) AS vehicle_types,
+              ${ratingColumns}
          FROM partners p
          LEFT JOIN partner_services ps ON ps.partner_id = p.id
          LEFT JOIN services s ON s.id = ps.service_id AND s.active
@@ -827,6 +836,7 @@ export async function listPartners(
     publicSlug: slugs.get(r.id) ?? null,
     createdAt: new Date(r.created_at).toISOString(),
     vehicleTypes: r.vehicle_types ?? [],
+    rating: partnerRating(r.rating_sum, r.rating_count),
   }))
 }
 

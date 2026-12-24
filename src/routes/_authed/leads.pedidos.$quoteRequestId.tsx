@@ -57,7 +57,7 @@ import { FichaSection } from '~/components/FichaSection'
 import { getQuoteSpendFn } from '~/fn/quote-spend'
 import { getQuoteFinalAmountFn } from '~/fn/quote-final-amount'
 import { familiesOfServices } from '~/lib/quote-services'
-import { QuoteDuplicateCloseCard, QuoteRequestActions, QuoteRequestNoteComposer } from '~/components/QuoteRequestActions'
+import { QuoteRequestActions, QuoteRequestNoteComposer } from '~/components/QuoteRequestActions'
 import { QuoteRequestEditor } from '~/components/QuoteRequestEditor'
 import { QuoteLocationSection } from '~/components/QuoteLocationSection'
 import { QuotePlateIdentifier } from '~/components/QuotePlateIdentifier'
@@ -70,7 +70,7 @@ import { Card, CardContent } from '~/components/ui/card'
 import { PARTNER_STATUS_LABELS, type PartnerStatus } from '~/lib/catalog'
 import { formatArs, formatDateTime, formatInt } from '~/lib/format'
 import { cn } from '~/lib/utils'
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 
 /**
  * Un pedido de presupuesto, entero.
@@ -262,6 +262,20 @@ export const Route = createFileRoute('/_authed/leads/pedidos/$quoteRequestId')({
   component: QuoteRequestScreen,
 })
 
+/**
+ * El orden de la ficha se decide UNA vez por pedido, con el estado con el que se
+ * abrió: si cerrarlo desde acá moviera «Estado y resultado» en el momento, la
+ * sección se volvería a montar y se perdería el «Pedido cerrado» que se acaba de
+ * mostrar. El orden nuevo aparece la próxima vez que se abre.
+ */
+function useClosedLayout(detail: Pick<QuoteRequestDetail, 'id' | 'status'> | null): boolean {
+  const opened = useRef<{ id: string; closed: boolean } | null>(null)
+  if (detail && opened.current?.id !== detail.id) {
+    opened.current = { id: detail.id, closed: detail.status === 'closed' }
+  }
+  return opened.current?.closed ?? false
+}
+
 function QuoteRequestScreen() {
   const {
     result,
@@ -284,6 +298,7 @@ function QuoteRequestScreen() {
   } = Route.useLoaderData()
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
+  const closedLayout = useClosedLayout('detail' in result ? result.detail : null)
 
   const setQuoteRubros = (slugs: Array<string>) =>
     navigate({ search: { ...search, quoteRubros: slugs }, replace: true, resetScroll: false })
@@ -319,13 +334,91 @@ function QuoteRequestScreen() {
   const dispatchedPartnerIds = dispatch.available && dispatch.outreach.ok ? dispatch.outreach.data.map((r) => r.partnerId) : []
   const proposalPartnerOptions = prioritizeDispatched(partnerOptions, dispatchedPartnerIds)
   // El mensaje «Presupuestos» sale de las propuestas activas, las MISMAS que
-  // se ven en la tarjeta de abajo (y en la app, si la persona tiene cuenta).
+  // se ven en «Cargar propuestas» (y en la app, si la persona tiene cuenta).
   const messageEntries = activeProposals.map(proposalToMessageEntry)
   // La elegida (activa o retirada), para la procedencia y para «¿Fue al taller?».
   const selectedProposal =
     proposals.available && proposals.selectedProposalId
       ? [...proposals.active, ...proposals.withdrawn].find((p) => p.id === proposals.selectedProposalId) ?? null
       : null
+
+  // Va en uno de dos lugares según el estado con el que se ABRIÓ la ficha.
+  const resultSection = (
+    <FichaSection title="Estado y resultado" defaultOpen>
+    <Card className="mb-4">
+      <CardContent className="pt-6">
+        <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Field label="Estado">
+            <QuoteStatusBadge status={d.status} />
+          </Field>
+          <Field label="Propuestas devueltas">
+            <span className="text-sm tabular-nums">
+              {d.proposalsCount === null ? '—' : formatInt(d.proposalsCount)}
+            </span>
+          </Field>
+          {/*
+            Dos resultados y no uno: el del operador (le preguntó) y el que
+            declaró la persona desde la app. `null` del operador es "todavía no
+            se preguntó", que NO es "No respondió".
+          */}
+          <Field label="Resultado (operador)">
+            <span className="text-sm">
+              {d.outcome ? (
+                quoteOutcomeLabel(d.outcome)
+              ) : (
+                <span className="text-muted-foreground">Todavía no se preguntó</span>
+              )}
+            </span>
+          </Field>
+          <Field label="Resultado (usuario)">
+            <span className="text-sm">
+              {d.userOutcome ? (
+                quoteUserOutcomeLabel(d.userOutcome)
+              ) : (
+                <span className="text-muted-foreground">No declaró</span>
+              )}
+            </span>
+            <QuoteUserFlowProvenanceLine
+              provenance={userFlow}
+              step="outcome"
+              hasValue={d.userOutcome !== null}
+              at={d.userOutcomeAt}
+              hasAccount={d.userId !== null}
+            />
+            <QuoteNotHiredDetailLine provenance={userFlow} userOutcome={d.userOutcome} className="mt-1" />
+          </Field>
+        </div>
+      </CardContent>
+    </Card>
+    {/*
+      «Resultado y cierre»: declarar si fue (en nombre de la persona) y cerrar
+      el pedido son UN paso desde el 2026-12-09. → `~/components/QuoteUserFlow`
+    */}
+    <QuoteUserOutcomeCard
+      key={`user-outcome-${d.id}`}
+      detail={d}
+      provenance={userFlow}
+      selectedProposal={selectedProposal}
+      finalAmount={finalAmount}
+      spendNoCharge={spend?.available ? spend.noCharge : null}
+      directContact={directContact}
+    />
+
+    <QuoteClosureCard key={`closure-${d.id}`} detail={d} proposals={proposals} />
+    {/* «¿Gastó?» (051) se unificó con el monto final (053) en «Resultado y cierre»: monto 0 = no gastó. */}
+    {/*
+      `key` por pedido: navegar de uno a otro no arrastra un formulario a medio llenar.
+      Con prefijo, igual que los hermanos de arriba: dos hermanos con el MISMO key
+      dejan nodos huérfanos en el DOM que sobreviven a la navegación.
+    */}
+    <QuoteRequestActions
+      key={`actions-${d.id}`}
+      quoteRequestId={d.id}
+      status={d.status}
+      loadedProposals={activeProposals.length}
+    />
+    </FichaSection>
+  )
 
   return (
     <>
@@ -576,6 +669,9 @@ function QuoteRequestScreen() {
         </Card>
       </div>
 
+      {/* Cerrado: lo primero es cómo terminó. → `useClosedLayout` */}
+      {closedLayout ? resultSection : null}
+
       {/*
         Visible siempre que el pedido tenga `vehicleId` — aunque el canal no
         sea `app` (el operador puede haber vinculado el auto a mano). Sólo
@@ -586,11 +682,14 @@ function QuoteRequestScreen() {
       {/*
         Orden pedido el 2026-12-09, de arriba hacia abajo: datos del pedido →
         clasificación → candidatos y despacho → talleres despachados →
-        propuestas → notas internas → el resto. Cada bloque es un desplegable
-        (`FichaSection`, `<details>` nativo): los montados adentro no se
-        desmontan al plegar, así que ningún aviso se pierde.
+        propuestas → notas internas → el resto; «Mensajes para copiar» va al
+        final y plegado (2026-12-24: los presupuestos y el despacho ya salen
+        solos por WhatsApp). Con el pedido CERRADO, «Estado y resultado» sube y
+        clasificación, despacho y propuestas arrancan plegadas. Cada bloque es un
+        desplegable (`FichaSection`, `<details>` nativo): los montados adentro no
+        se desmontan al plegar, así que ningún aviso se pierde.
       */}
-      <FichaSection title="Clasificación: rubros y servicios" hint="lo que usa el despacho para sugerir talleres" defaultOpen>
+      <FichaSection title="Clasificación: rubros y servicios" hint="lo que usa el despacho para sugerir talleres" defaultOpen={!closedLayout}>
       <PartnerCandidates
         key={`classification-${d.id}`}
         quoteRequestId={d.id}
@@ -610,12 +709,12 @@ function QuoteRequestScreen() {
       />
       </FichaSection>
 
-      <FichaSection title="Despacho por WhatsApp" hint="candidatos y talleres despachados" defaultOpen>
+      <FichaSection title="Despacho por WhatsApp" hint="candidatos y talleres despachados" defaultOpen={!closedLayout}>
       {/*
         El ÚNICO lugar donde se carga lo que consiguió el operador, llegue el
         pedido por la app o por WhatsApp (2026-10-27: la tarjeta de
         Presupuestos de `ops` se sacó). Con cuenta, la persona lo ve en la app;
-        siempre, arma el mensaje «Presupuestos» de arriba.
+        siempre, arma el mensaje «Presupuestos» del final.
         → `.claude/rules/quote-proposals.md`
       */}
       {/*
@@ -634,7 +733,7 @@ function QuoteRequestScreen() {
       />
       </FichaSection>
 
-      <FichaSection title="Cargar propuestas" defaultOpen>
+      <FichaSection title="Cargar propuestas" defaultOpen={!closedLayout}>
       <QuoteProposals
         key={`proposals-${d.id}`}
         quoteRequestId={d.id}
@@ -664,15 +763,6 @@ function QuoteRequestScreen() {
       />
       </FichaSection>
 
-      {/*
-        Mensajes abiertos y al lado de las propuestas (2026-12-09): «Apertura»,
-        «Presupuestos» y «Pedir cotización» se usan en cada pedido mientras el
-        envío no esté automatizado.
-      */}
-      <FichaSection title="Mensajes para copiar" hint="apertura, presupuestos y pedido de cotización" defaultOpen>
-      <QuoteTemplates detail={d} entries={messageEntries} templates={templates} hasAppSends={hasAppSends} />
-      </FichaSection>
-
       <FichaSection title="Notas internas" defaultOpen>
         <Card>
           <CardContent className="pt-6">
@@ -687,88 +777,7 @@ function QuoteRequestScreen() {
         </Card>
       </FichaSection>
 
-      <FichaSection title="Estado y resultado" defaultOpen>
-      <Card className="mb-4">
-        <CardContent className="pt-6">
-          <div className="grid gap-x-8 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="Estado">
-              <QuoteStatusBadge status={d.status} />
-            </Field>
-            <Field label="Propuestas devueltas">
-              <span className="text-sm tabular-nums">
-                {d.proposalsCount === null ? '—' : formatInt(d.proposalsCount)}
-              </span>
-            </Field>
-            {/*
-              Dos resultados y no uno: el del operador (le preguntó) y el que
-              declaró la persona desde la app. `null` del operador es "todavía no
-              se preguntó", que NO es "No respondió".
-            */}
-            <Field label="Resultado (operador)">
-              <span className="text-sm">
-                {d.outcome ? (
-                  quoteOutcomeLabel(d.outcome)
-                ) : (
-                  <span className="text-muted-foreground">Todavía no se preguntó</span>
-                )}
-              </span>
-            </Field>
-            <Field label="Resultado (usuario)">
-              <span className="text-sm">
-                {d.userOutcome ? (
-                  quoteUserOutcomeLabel(d.userOutcome)
-                ) : (
-                  <span className="text-muted-foreground">No declaró</span>
-                )}
-              </span>
-              <QuoteUserFlowProvenanceLine
-                provenance={userFlow}
-                step="outcome"
-                hasValue={d.userOutcome !== null}
-                at={d.userOutcomeAt}
-                hasAccount={d.userId !== null}
-              />
-              <QuoteNotHiredDetailLine provenance={userFlow} userOutcome={d.userOutcome} className="mt-1" />
-            </Field>
-          </div>
-        </CardContent>
-      </Card>
-      {/*
-        «Resultado y cierre»: declarar si fue (en nombre de la persona) y cerrar
-        el pedido son UN paso desde el 2026-12-09. → `~/components/QuoteUserFlow`
-      */}
-      <QuoteUserOutcomeCard
-        key={`user-outcome-${d.id}`}
-        detail={d}
-        provenance={userFlow}
-        selectedProposal={selectedProposal}
-        finalAmount={finalAmount}
-        spendNoCharge={spend?.available ? spend.noCharge : null}
-        directContact={directContact}
-      />
-
-      {/* Duplicado / prueba: separado de «Resultado y cierre» (2026-12-14). */}
-      <QuoteDuplicateCloseCard
-        key={`duplicate-${d.id}`}
-        quoteRequestId={d.id}
-        publicNumber={d.publicNumber}
-        status={d.status}
-      />
-
-      <QuoteClosureCard key={`closure-${d.id}`} detail={d} proposals={proposals} />
-      {/* «¿Gastó?» (051) se unificó con el monto final (053) en «Resultado y cierre»: monto 0 = no gastó. */}
-      {/*
-        `key` por pedido: navegar de uno a otro no arrastra un formulario a medio llenar.
-        Con prefijo, igual que los hermanos de arriba: dos hermanos con el MISMO key
-        dejan nodos huérfanos en el DOM que sobreviven a la navegación.
-      */}
-      <QuoteRequestActions
-        key={`actions-${d.id}`}
-        quoteRequestId={d.id}
-        status={d.status}
-        loadedProposals={activeProposals.length}
-      />
-      </FichaSection>
+      {closedLayout ? null : resultSection}
 
       <FichaSection title="Fotos" defaultOpen>
       {/* Las fotos del problema: las de la app y las que llegan por WhatsApp. */}
@@ -818,6 +827,13 @@ function QuoteRequestScreen() {
           <pre className="p-4 font-mono text-xs leading-relaxed">{d.rawSubmissionJson}</pre>
         </div>
       </details>
+
+      {/* Última y plegada: casi no se usa desde que los mensajes salen solos (2026-12-24). */}
+      <div className="mt-4">
+        <FichaSection title="Mensajes para copiar" hint="apertura, presupuestos y pedido de cotización">
+        <QuoteTemplates detail={d} entries={messageEntries} templates={templates} hasAppSends={hasAppSends} />
+        </FichaSection>
+      </div>
     </>
   )
 }
