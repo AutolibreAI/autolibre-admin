@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { useRouter } from '@tanstack/react-router'
-import { Check, PhoneCall, UserRound, Users } from 'lucide-react'
+import { Check, Copy, PhoneCall, UserRound, Users } from 'lucide-react'
 import { setQuoteFinalAmountFn } from '~/fn/quote-final-amount'
 import { parseAmount, amountToInput } from '~/lib/amounts'
 import {
@@ -16,10 +16,13 @@ import {
   QUOTE_NOT_HIRED_REASONS,
   QUOTE_NOT_HIRED_REASON_LABELS,
   QUOTE_RESOLUTION_CHOICE_LABELS,
-  QUOTE_RESOLVE_PARTIAL,
   actorLabel,
   availableResolutionChoices,
+  hiredWorkshopWrite,
   initialResolutionChoice,
+  needsHiredWorkshop,
+  outsideWorkshopNote,
+  parseResolvePartial,
   quoteResolutionPlan,
   canDeclareOutcomeOnBehalf,
   canSelectProposalOnBehalf,
@@ -29,8 +32,13 @@ import {
   quoteNotHiredReasonLabel,
   readableDeclareOutcomeError,
   readableSelectProposalError,
+  remainingResolveSteps,
+  resolvePartialText,
   type DeclareQuoteUserOutcomeOnBehalfInput,
+  type HiredWorkshopAnswer,
+  type QuoteHiredWorkshopContext,
   type QuoteNotHiredReason,
+  type QuoteResolveStep,
   type QuoteUserFlowErrorAction,
   type QuoteUserFlowProvenance,
   type QuoteUserFlowStepProvenance,
@@ -48,11 +56,14 @@ import {
   type QuoteRequestDetail,
 } from '~/lib/quote-requests'
 import {
+  getQuoteHiredWorkshopContextFn,
   resolveQuoteRequestFn,
   selectQuoteProposalOnBehalfFn,
   type ResolveQuoteRequestInput,
 } from '~/fn/quote-user-flow'
 import { Chip } from '~/components/Filters'
+import { DuplicateCloseForm } from '~/components/QuoteRequestActions'
+import { normalizeForMatch } from '~/lib/catalog'
 import { Button } from '~/components/ui/button'
 import { Card, CardContent } from '~/components/ui/card'
 import { Input } from '~/components/ui/input'
@@ -342,6 +353,10 @@ export function QuoteUserOutcomeCard({
 }) {
   const hasAccount = d.userId !== null
   const went = d.outcome === 'hired' || d.userOutcome === 'hired'
+  // «Cerrar como duplicado» abre SU formulario acá mismo. El aviso vive en la
+  // tarjeta: al cerrarse el pedido, el formulario se desmonta y el «hecho» queda.
+  const [duplicate, setDuplicate] = useState(false)
+  const [duplicateDone, setDuplicateDone] = useState<string | null>(null)
 
   return (
     <Card className="mb-4">
@@ -354,7 +369,8 @@ export function QuoteUserOutcomeCard({
           <p className="mt-0.5 max-w-prose text-sm text-muted-foreground">
             ¿Fue al taller? Lo que te dijo la persona se carga en su nombre y, en el mismo paso, cierra el pedido
             {hasAccount ? ' (si ya lo declaró en la app, arranca con eso)' : ''}. «Todavía no fue» no cierra nada. La
-            reseña del taller la deja ella sola, nunca el equipo. Un duplicado se cierra aparte, abajo.
+            reseña del taller la deja ella sola, nunca el equipo. Un duplicado o una prueba se cierra con su propio botón,
+            sin cargar resultado.
           </p>
         </div>
 
@@ -399,13 +415,40 @@ export function QuoteUserOutcomeCard({
           />
         ) : null}
 
-        <QuoteResolvePanel
-          facts={d}
-          provenance={provenance}
-          selectedProposalName={selectedProposal ? selectedProposal.providerName : null}
-          finalAmount={finalAmount}
-          directContact={directContact}
-        />
+        {duplicate ? (
+          <div className="rounded-md border border-border p-3">
+            <DuplicateCloseForm
+              quoteRequestId={d.id}
+              publicNumber={d.publicNumber}
+              onDone={(text) => {
+                setDuplicate(false)
+                setDuplicateDone(text)
+              }}
+              onCancel={() => setDuplicate(false)}
+            />
+          </div>
+        ) : (
+          <QuoteResolvePanel
+            facts={d}
+            provenance={provenance}
+            selectedProposalName={selectedProposal ? selectedProposal.providerName : null}
+            finalAmount={finalAmount}
+            directContact={directContact}
+            otherAction={
+              isOpenQuoteStatus(d.status) ? (
+                <Button type="button" size="sm" variant="outline" className="gap-1.5" onClick={() => setDuplicate(true)}>
+                  <Copy className="size-3.5" aria-hidden />
+                  Cerrar como duplicado…
+                </Button>
+              ) : null
+            }
+          />
+        )}
+        {duplicateDone ? (
+          <p role="status" className="text-xs text-status-green">
+            {duplicateDone}
+          </p>
+        ) : null}
       </CardContent>
     </Card>
   )
@@ -423,6 +466,7 @@ export function QuoteResolvePanel({
   finalAmount,
   directContact = null,
   startExpanded = false,
+  otherAction = null,
   onDone,
   onCancel,
 }: {
@@ -433,6 +477,8 @@ export function QuoteResolvePanel({
   finalAmount: QuoteFinalAmountResult | null
   directContact?: QuoteDirectContact | null
   startExpanded?: boolean
+  /** Al lado del botón que abre el formulario, sólo mientras está cerrado (la ficha: «Cerrar como duplicado…»). */
+  otherAction?: ReactNode
   onDone?: (text: string) => void
   onCancel?: () => void
 }) {
@@ -461,6 +507,7 @@ export function QuoteResolvePanel({
       declarable={declarable}
       choices={choices}
       startExpanded={startExpanded}
+      otherAction={otherAction}
       onDone={onDone}
       onCancel={onCancel}
     />
@@ -665,21 +712,177 @@ function FinalAmountFields({
   )
 }
 
+function workshopAnswerLabel(a: HiredWorkshopAnswer, ctx: QuoteHiredWorkshopContext): string {
+  if (a.kind === 'proposal') return ctx.proposals.find((p) => p.id === a.proposalId)?.name ?? '—'
+  if (a.kind === 'partner') return ctx.partners.find((p) => p.id === a.partnerId)?.name ?? '—'
+  if (a.kind === 'outside') return a.name.trim() ? `${a.name.trim()} (de afuera)` : 'uno de afuera'
+  return 'no se sabe (va a quedar en «Sin taller asignado»)'
+}
+
+/**
+ * «¿A qué taller fue?» (2026-12-24), sólo cuando «Fue» no tiene taller: sin él
+ * el trabajo no se puede liquidar. Primero las propuestas del pedido, después
+ * la red, y «de afuera» o «no sé». Obliga a contestar, no a saber.
+ */
+function HiredWorkshopField({
+  context,
+  open,
+  value,
+  onChange,
+}: {
+  context: QuoteHiredWorkshopContext
+  open: boolean
+  value: HiredWorkshopAnswer | null
+  onChange: (v: HiredWorkshopAnswer) => void
+}) {
+  const id = useId()
+  const [query, setQuery] = useState('')
+  // Cerrado no se puede elegir una propuesta de afuera (el backend no deja, y
+  // tampoco hay nota donde escribirlo): sólo las de la red, por atribución.
+  const proposals = context.proposals.filter((p) => open || (p.partnerId !== null && context.attributionAvailable))
+  const inProposals = new Set(context.proposals.map((p) => p.partnerId))
+  const q = normalizeForMatch(query)
+  const matches = q ? context.partners.filter((p) => !inProposals.has(p.id) && normalizeForMatch(p.name).includes(q)) : []
+  const chosen = value?.kind === 'partner' ? context.partners.find((p) => p.id === value.partnerId) : undefined
+
+  return (
+    <fieldset className="space-y-2 rounded-md border border-status-yellow/30 p-3">
+      <legend className="px-1 text-sm font-medium">¿A qué taller fue?</legend>
+      {proposals.length > 0 ? (
+        <div>
+          <p className="mb-1 text-xs text-muted-foreground">Las propuestas de este pedido</p>
+          <div className="flex flex-wrap gap-2">
+            {proposals.map((p) => (
+              <Chip
+                key={p.id}
+                active={value?.kind === 'proposal' && value.proposalId === p.id}
+                onClick={() => onChange({ kind: 'proposal', proposalId: p.id })}
+              >
+                {p.name}
+                {p.partnerId === null ? ' (de afuera)' : ''}
+              </Chip>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {context.attributionAvailable ? (
+        <div>
+          <label htmlFor={`${id}-q`} className="mb-1 block text-xs text-muted-foreground">
+            Otro proveedor de la red
+          </label>
+          {chosen ? (
+            <Chip active onClick={() => setQuery(chosen.name)}>
+              {chosen.name}
+              {chosen.zone ? ` · ${chosen.zone}` : ''}
+            </Chip>
+          ) : null}
+          <Input
+            id={`${id}-q`}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            // Enter acá elige el primero; no manda el formulario.
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter') return
+              e.preventDefault()
+              if (matches[0]) {
+                onChange({ kind: 'partner', partnerId: matches[0].id })
+                setQuery('')
+              }
+            }}
+            placeholder="Buscar por nombre"
+            autoComplete="off"
+            className={cn('max-w-xs', chosen && 'mt-2')}
+          />
+          {q ? (
+            <ul className="mt-1 max-h-44 max-w-md overflow-y-auto rounded-md border border-border bg-card">
+              {matches.length === 0 ? (
+                <li className="px-3 py-2 text-xs text-muted-foreground">Ningún proveedor activo con ese nombre.</li>
+              ) : (
+                matches.slice(0, 30).map((p) => (
+                  <li key={p.id}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChange({ kind: 'partner', partnerId: p.id })
+                        setQuery('')
+                      }}
+                      className="block w-full px-3 py-1.5 text-left text-sm hover:bg-secondary focus-visible:bg-secondary focus-visible:outline-none"
+                    >
+                      {p.name}
+                      {p.zone ? <span className="text-xs text-muted-foreground"> · {p.zone}</span> : null}
+                    </button>
+                  </li>
+                ))
+              )}
+            </ul>
+          ) : null}
+        </div>
+      ) : (
+        <p className="text-xs text-status-yellow">
+          Falta la migración 038 en esta base: no se puede asignar un proveedor sin propuesta.
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        {open ? (
+          <Chip active={value?.kind === 'outside'} onClick={() => onChange({ kind: 'outside', name: '' })}>
+            Fue a un taller de afuera
+          </Chip>
+        ) : null}
+        <Chip tone="warn" active={value?.kind === 'unknown'} onClick={() => onChange({ kind: 'unknown' })}>
+          No sé
+        </Chip>
+      </div>
+      {value?.kind === 'outside' ? (
+        <div>
+          <Input
+            aria-label="Nombre del taller de afuera"
+            value={value.name}
+            maxLength={120}
+            onChange={(e) => onChange({ kind: 'outside', name: e.target.value })}
+            placeholder="¿Cuál? (opcional)"
+            className="max-w-xs"
+          />
+          <p className="mt-1 text-xs text-muted-foreground">Queda escrito en la nota del cierre.</p>
+        </div>
+      ) : null}
+      {value?.kind === 'unknown' || value?.kind === 'outside' ? (
+        <p className="text-xs text-status-yellow">Va a quedar en «Sin taller asignado» (Pedidos › Contratados).</p>
+      ) : null}
+    </fieldset>
+  )
+}
+
 type ResolveError = { text: string; action: QuoteUserFlowErrorAction }
 
-/** El error del paso unificado: declaración (backend), cierre (SP) o la mitad. */
-function readableResolveError(cause: unknown): ResolveError {
+/** Los pasos que lleva un pedido, en el orden en que se guardan. */
+function stepsOf(p: ResolveQuoteRequestInput): Array<QuoteResolveStep> {
+  const steps: Array<QuoteResolveStep> = []
+  if (p.workshop || p.directPartnerId) steps.push('workshop')
+  if (p.finalAmount) steps.push('finalAmount')
+  if (p.declaration) steps.push('declaration')
+  if (p.close) steps.push('close')
+  return steps
+}
+
+/** El error del paso unificado. `sent` = los pasos que iban: con un guardado a medias dice cuáles entraron. */
+function readableResolveError(cause: unknown, sent: ReadonlyArray<QuoteResolveStep>): ResolveError {
   const raw = cause instanceof Error ? cause.message : String(cause)
-  const partial = raw.indexOf(QUOTE_RESOLVE_PARTIAL)
-  if (partial >= 0) {
-    const rest = new Error(raw.slice(partial + QUOTE_RESOLVE_PARTIAL.length))
+  const partial = parseResolvePartial(cause)
+  if (partial) {
+    const inner = readableResolveError(new Error(partial.error), sent.filter((s) => !partial.saved.includes(s)))
+    const why = inner.text.replace(/ ?No se guardó nada(?=[.:])[.:]?/g, '').trim()
     return {
-      text: `Se guardó lo que dijo la persona, pero el pedido NO se cerró: ${readableQuoteRequestError(rest)} «Reintentar» sólo cierra.`,
-      action: 'retry',
+      text: `${resolvePartialText(sent, partial.saved)} ${why}${inner.action === 'reload' ? '' : ' «Reintentar» manda sólo lo que falta.'}`,
+      action: inner.action === 'reload' ? 'reload' : 'retry',
     }
   }
-  const declare = readableDeclareOutcomeError(cause)
-  if (declare) return declare
+  if (raw.includes('PARTNER_FEES_UNAVAILABLE'))
+    return { text: 'Falta aplicar la migración 038 en esta base: no se puede asignar el taller.', action: 'fix' }
+  if (raw.includes('FEE_ALREADY_CHARGED'))
+    return { text: 'Ese trabajo ya se avisó o se cobró a otro proveedor: no se puede cambiar el taller desde acá.', action: 'fix' }
+  // El primero que faltaba es el que falló: los pasos van en orden.
+  const readable = sent[0] === 'workshop' ? readableSelectProposalError(cause) : readableDeclareOutcomeError(cause)
+  if (readable) return readable
   return {
     text: readableQuoteRequestError(cause),
     action: raw.includes('INVALID_QUOTE_REQUEST_TRANSITION') || raw.includes('QUOTE_REQUEST_NOT_FOUND') ? 'reload' : 'fix',
@@ -696,6 +899,7 @@ function ResolveForm({
   declarable,
   choices,
   startExpanded,
+  otherAction,
   onDone,
   onCancel,
 }: {
@@ -708,6 +912,7 @@ function ResolveForm({
   declarable: boolean
   choices: ReadonlyArray<QuoteResolutionChoice>
   startExpanded: boolean
+  otherAction: ReactNode
   onDone?: (text: string) => void
   onCancel?: () => void
 }) {
@@ -736,6 +941,9 @@ function ResolveForm({
     directContact && directContact.partners.length === 1 ? (directContact.partners[0]?.id ?? '') : '',
   )
   const [workDone, setWorkDone] = useState('')
+  // «¿A qué taller fue?»: se lee al abrir. `null` = cargando; `error` = no se pudo leer.
+  const [workshops, setWorkshops] = useState<QuoteHiredWorkshopContext | { error: string } | null>(null)
+  const [workshop, setWorkshop] = useState<HiredWorkshopAnswer | null>(null)
   const [confirming, setConfirming] = useState(false)
   const [invalid, setInvalid] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -749,7 +957,17 @@ function ResolveForm({
   const [bounds, setBounds] = useState<{ min: string; max: string } | null>(null)
 
   const plan = choice ? quoteResolutionPlan(choice, { open, declarable }) : null
+  const workshopCtx = workshops && !('error' in workshops) ? workshops : null
+  const asksWorkshop = workshopCtx !== null && needsHiredWorkshop(choice, workshopCtx, directContact !== null)
 
+  function loadWorkshops() {
+    // El contacto directo ya pregunta con cuál de sus talleres fue.
+    if (directContact) return
+    setWorkshops(null)
+    getQuoteHiredWorkshopContextFn({ data: { quoteRequestId: d.id } })
+      .then(setWorkshops)
+      .catch((cause: unknown) => setWorkshops({ error: readableQuoteRequestError(cause) }))
+  }
 
   function choose(c: QuoteResolutionChoice) {
     setChoice(c)
@@ -780,6 +998,8 @@ function ResolveForm({
     setSent(null)
     setConfirming(false)
     setChoice(null)
+    setWorkshop(null)
+    loadWorkshops()
     const initial = initialResolutionChoice(d, choices)
     if (initial) choose(initial)
     setExpanded(true)
@@ -807,17 +1027,23 @@ function ResolveForm({
           : result.closed
             ? 'Pedido cerrado.'
             : result.declared
-              ? 'Se guardó lo que dijo la persona. El pedido sigue abierto.'
-              : 'Se guardó cuánto pagó.'
+              ? open
+                ? 'Se guardó lo que dijo la persona. El pedido sigue abierto.'
+                : 'Se guardó lo que dijo la persona.'
+              : 'Se guardó.'
       setDone(text)
       await router.invalidate()
       onDone?.(text)
     } catch (cause) {
-      const readable = readableResolveError(cause)
+      const readable = readableResolveError(cause, stepsOf(payload))
       setError(readable)
-      // La declaración ya entró: el reintento manda sólo el cierre.
-      if (cause instanceof Error && cause.message.includes(QUOTE_RESOLVE_PARTIAL))
-        setSent({ quoteRequestId: payload.quoteRequestId, close: payload.close })
+      // Lo que ya entró no se repite: el reintento manda sólo lo que falta.
+      const partial = parseResolvePartial(cause)
+      if (partial) {
+        const rest = remainingResolveSteps(payload, partial.saved)
+        if (partial.saved.includes('workshop')) delete rest.directPartnerId
+        setSent(rest)
+      }
       if (readable.action === 'reload') void router.invalidate()
     } finally {
       inFlight.current = false
@@ -865,6 +1091,21 @@ function ResolveForm({
         parsedPaid !== (before?.finalAmount ?? null) || (workDone.trim() || null) !== (before?.workDoneText ?? null)
       if (changed) final = { quoteRequestId: d.id, finalAmount: parsedPaid, workDoneText: workDone.trim() || null }
     }
+    if (choice === 'hired' && !directContact && !workshopCtx) {
+      setInvalid(
+        workshops === null
+          ? 'Esperá un segundo: se está leyendo si ya tiene taller.'
+          : 'No se pudo leer si ya tiene taller. Tocá «Volver a leer».',
+      )
+      return null
+    }
+    if (asksWorkshop && !workshop) {
+      setInvalid('Elegí a qué taller fue. Si no sabés, elegí «No sé».')
+      return null
+    }
+    const workshopWrite =
+      asksWorkshop && workshop && workshopCtx ? hiredWorkshopWrite(workshop, workshopCtx.proposals, open) : null
+    const outsideNote = asksWorkshop && workshop?.kind === 'outside' ? outsideWorkshopNote(workshop.name) : null
     let close: ResolveQuoteRequestInput['close']
     if (plan.close) {
       if (!closeReason) {
@@ -876,16 +1117,24 @@ function ResolveForm({
         closeReasonCode: closeReason,
         outcome: plan.operatorOutcome ?? undefined,
         // Una nota interna es UN renglón (`parseInternalNotes` parte por línea).
-        internalNote: threadNote.trim().replace(/\s+/g, ' ') || undefined,
+        internalNote:
+          [outsideNote, threadNote.trim().replace(/\s+/g, ' ')].filter(Boolean).join('. ').slice(0, 2000) || undefined,
       }
     }
     setInvalid(null)
     const direct = choice === 'hired' && directContact && directPartnerId ? directPartnerId : undefined
-    if (!declaration && !close && !final && !direct) {
+    if (!declaration && !close && !final && !direct && !workshopWrite) {
       setInvalid('No hay nada para guardar.')
       return null
     }
-    return { quoteRequestId: d.id, declaration, close, finalAmount: final, directPartnerId: direct }
+    return {
+      quoteRequestId: d.id,
+      declaration,
+      close,
+      finalAmount: final,
+      directPartnerId: direct,
+      workshop: workshopWrite ?? undefined,
+    }
   }
 
   function submit() {
@@ -902,10 +1151,13 @@ function ResolveForm({
   if (!expanded)
     return (
       <div className="space-y-2">
-        <Button type="button" size="sm" variant="outline" onClick={start} className="gap-1.5">
-          <PhoneCall className="size-3.5" aria-hidden />
-          {open ? 'Cargar resultado y cerrar…' : d.userOutcome ? 'Corregir lo que declaró' : 'Declarar si fue'}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant={open ? 'default' : 'outline'} onClick={start} className="gap-1.5">
+            <PhoneCall className="size-3.5" aria-hidden />
+            {open ? 'Cargar resultado y cerrar…' : d.userOutcome ? 'Corregir lo que declaró' : 'Declarar si fue'}
+          </Button>
+          {otherAction}
+        </div>
         {!open ? (
           <p className="text-xs text-muted-foreground">El pedido ya está cerrado: esto sólo carga lo que dijo la persona.</p>
         ) : null}
@@ -933,8 +1185,12 @@ function ResolveForm({
           <>
             Taller: <span className="font-medium text-foreground">{selectedProposalName}</span> (la propuesta elegida).{' '}
           </>
-        ) : selectedProposalName === null ? (
-          'No hay propuesta elegida. Si fue a un taller que no estaba entre las propuestas, contalo en la nota. '
+        ) : workshopCtx?.selectedName || workshopCtx?.attributedName ? (
+          <>
+            Taller:{' '}
+            <span className="font-medium text-foreground">{workshopCtx.selectedName ?? workshopCtx.attributedName}</span>{' '}
+            ({workshopCtx.selectedName ? 'la propuesta elegida' : 'asignado en Liquidaciones'}).{' '}
+          </>
         ) : null}
         Queda cargado a tu nombre.
       </p>
@@ -1012,6 +1268,29 @@ function ResolveForm({
               confirmado, salvo que sea su taller de cabecera).
             </p>
           </div>
+        ) : null}
+
+        {choice === 'hired' && !directContact ? (
+          workshops === null ? (
+            <p className="text-xs text-muted-foreground">Leyendo si ya tiene taller…</p>
+          ) : 'error' in workshops ? (
+            <p className="text-xs text-status-red">
+              No se pudo leer si ya tiene taller: {workshops.error}{' '}
+              <button type="button" onClick={loadWorkshops} className="font-medium underline">
+                Volver a leer
+              </button>
+            </p>
+          ) : asksWorkshop ? (
+            <HiredWorkshopField
+              context={workshops}
+              open={open}
+              value={workshop}
+              onChange={(v) => {
+                setWorkshop(v)
+                setInvalid(null)
+              }}
+            />
+          ) : null
         ) : null}
 
         {choice === 'hired' && finalAmountAvailable ? (
@@ -1120,6 +1399,12 @@ function ResolveForm({
               <>
                 {' '}
                 · Pagó: <strong>{parseAmount(paidInput) === 0 ? 'no gastó' : formatArs(parseAmount(paidInput) as number)}</strong>
+              </>
+            ) : null}
+            {asksWorkshop && workshop && workshopCtx ? (
+              <>
+                {' '}
+                · Taller: <strong>{workshopAnswerLabel(workshop, workshopCtx)}</strong>
               </>
             ) : null}
             .

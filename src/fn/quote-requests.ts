@@ -2,6 +2,7 @@ import { createServerFn } from '@tanstack/react-start'
 import { growthSearchSchema } from '~/lib/ops'
 import {
   QUOTE_EDIT_UNAVAILABLE,
+  QUOTE_LIST_LIMIT,
   QUOTE_REQUESTS_UNAVAILABLE,
   addQuoteRequestInternalNoteSchema,
   closeQuoteRequestSchema,
@@ -11,6 +12,7 @@ import {
   quoteRequestIdSchema,
   quoteRequestRubrosInputSchema,
   quoteRequestSearchSchema,
+  quoteProposalTotal,
   setQuoteRequestRubrosSchema,
   updateQuoteRequestSchema,
 } from '~/lib/quote-requests'
@@ -38,7 +40,8 @@ import { quoteProposalsAvailability } from '~/server/quote-proposals.repo'
 import { findQuoteRequestIdByNumber } from '~/server/partner-prospects.repo'
 import { parseQuoteCode, quoteCodeLookupSchema } from '~/lib/partner-prospects'
 import { readDirectContact, readDirectContacts } from '~/server/quote-direct-contact.repo'
-import type { QuoteDirectContact } from '~/lib/quote-direct-contact'
+import { baDay, type QuoteDirectContact } from '~/lib/quote-direct-contact'
+import { countQuoteActions, matchesQuoteAction, quoteActionRank, quoteNextAction } from '~/lib/quote-next-action'
 import { adminMiddleware } from './middleware'
 import type {
   QuoteRequestDetailResult,
@@ -85,7 +88,48 @@ export const listQuoteRequestsFn = createServerFn({ method: 'GET' })
       quoteProposalsAvailability({ signal }),
     ])
     const direct = await readDirectContacts(rows.map((r) => r.id))
-    return { availability, rows, summary, proposalsAvailable, directContacts: Object.fromEntries(direct) }
+
+    const today = baDay(new Date().toISOString())
+    const all = rows.map((row) => ({
+      row,
+      action: quoteNextAction(
+        {
+          status: row.status,
+          createdAt: row.createdAt,
+          proposals: quoteProposalTotal(row),
+          firstProposalAt: row.firstProposalAt,
+          userOutcome: row.userOutcome,
+          outcome: row.outcome,
+          followupSentAt: row.followupSentAt,
+          directContactedOn: direct.get(row.id)?.contactedOn ?? null,
+        },
+        today,
+      ),
+    }))
+    // Un cerrado no es «sin acción»: la pregunta es sobre los abiertos.
+    const open = all.filter((x) => x.row.status !== 'closed')
+    let shown = data.quoteAction === 'all' ? all : open.filter((x) => matchesQuoteAction(x.action, data.quoteAction))
+    if (data.sort === 'action') {
+      // Los que no tienen acción van al final en las dos direcciones.
+      const sign = data.dir === 'desc' ? -1 : 1
+      shown = [...shown].sort(
+        (a, b) =>
+          Number(a.action === null) - Number(b.action === null) ||
+          sign * (quoteActionRank(a.action) - quoteActionRank(b.action)) ||
+          a.row.createdAt.localeCompare(b.row.createdAt),
+      )
+    }
+    shown = shown.slice(0, QUOTE_LIST_LIMIT)
+
+    return {
+      availability,
+      rows: shown.map((x) => x.row),
+      summary,
+      proposalsAvailable,
+      directContacts: Object.fromEntries(shown.flatMap((x) => (direct.has(x.row.id) ? [[x.row.id, direct.get(x.row.id)!]] : []))),
+      actions: Object.fromEntries(shown.flatMap((x) => (x.action ? [[x.row.id, x.action]] : []))),
+      actionCounts: countQuoteActions(open.map((x) => x.action)),
+    }
   })
 
 /** El «contacto directo» de un pedido (054): talleres y fecha. `null` si no lo es (o sin la 054). */
@@ -291,10 +335,24 @@ export const updateQuoteRequestFn = createServerFn({ method: 'POST' })
     const signal = requestSignal()
     await assertQuoteRequestsAvailable(signal)
     await assertQuoteEditAvailable(signal)
-    const result = await updateQuoteRequest(data, context.user.id, { signal })
-    // Misma regla que el alta: sólo si la patente ya está en el cache (gratis).
-    if (data.plate.trim() !== '') await autoIdentifyIfCached(data.quoteRequestId, context.user.id)
-    return result
+    return updateQuoteRequest(data, context.user.id, { signal })
+  })
+
+/**
+ * Reconocer la patente DESPUÉS de guardar «Editar datos» (sólo si ya está en el
+ * cache: gratis). Va aparte y no adentro del guardado: es una llamada al backend
+ * que puede tardar hasta 30 s, y en los pedidos con patente conocida pero sin
+ * modelo se repetía en CADA guardado, con el formulario deshabilitado.
+ */
+export const identifyEditedPlateFn = createServerFn({ method: 'POST' })
+  .middleware([adminMiddleware])
+  .validator(quoteRequestIdSchema)
+  .handler(async ({ data, context }): Promise<{ changed: boolean }> => {
+    const signal = requestSignal()
+    await assertQuoteRequestsAvailable(signal)
+    await assertQuoteEditAvailable(signal)
+    const r = await autoIdentifyIfCached(data.quoteRequestId, context.user.id)
+    return { changed: r.identified === 'resolved' || r.fill?.applied === 'filled' }
   })
 
 /**

@@ -7,11 +7,13 @@ import { z } from 'zod'
 import {
   WHATSAPP_LINES,
   WHATSAPP_LINE_LABELS,
+  compareLongestWait,
   compareUnreadFirst,
   conversationLine,
   defaultLine,
   readableWhatsAppInboxError,
   hiddenUnread,
+  isUnanswered,
   whatsappLineParam,
   whatsappWaitingParam,
 } from '~/lib/whatsapp-inbox'
@@ -40,7 +42,12 @@ export const Route = createFileRoute('/_authed/whatsapp')({
   ssr: 'data-only',
   // La pestaña (Proveedores / Usuarios). Sin ella, la que tiene no leídas.
   // `whatsappWaiting`: el filtro «Esperando a una persona», sólo en Usuarios.
-  validateSearch: z.object({ whatsappLine: whatsappLineParam, whatsappWaiting: whatsappWaitingParam }),
+  // `whatsappUnanswered`: «Sin responder», en las dos. Son excluyentes.
+  validateSearch: z.object({
+    whatsappLine: whatsappLineParam,
+    whatsappWaiting: whatsappWaitingParam,
+    whatsappUnanswered: whatsappWaitingParam,
+  }),
   // Sin caché del router: entrar a la bandeja pide SIEMPRE la lista. Con los
   // 30 s por default (y el preload al pasar el mouse por el menú) se montaba con
   // una página vieja: el contador ya decía «1 sin leer» y la lista no la tenía.
@@ -125,9 +132,13 @@ function WhatsAppLayout() {
         const line = search.whatsappLine ?? (search.whatsappWaiting ? 'usuarios' : defaultLine(counts))
         // El filtro sólo existe en Usuarios (la línea del bot) y si el backend lo tiene.
         const onlyWaiting = line === 'usuarios' && waiting.supported === true && search.whatsappWaiting === true
-        const visible = conversations
-          .filter((c) => conversationLine(c) === line && (!onlyWaiting || waiting.ids.has(c.id)))
-          .sort(compareUnreadFirst)
+        const onlyUnanswered = !onlyWaiting && search.whatsappUnanswered === true
+        const inLine = conversations.filter((c) => conversationLine(c) === line)
+        // Sobre lo CARGADO: el backend no tiene este filtro. Por eso se dice en pantalla.
+        const unanswered = inLine.filter(isUnanswered)
+        const visible = onlyUnanswered
+          ? unanswered.sort(compareLongestWait)
+          : inLine.filter((c) => !onlyWaiting || waiting.ids.has(c.id)).sort(compareUnreadFirst)
         return (
         <InboxFrame source={source} error={error}>
           {(frame) => (
@@ -160,7 +171,7 @@ function WhatsAppLayout() {
               No se pudo actualizar la lista: {error}
             </p>
           ) : null}
-          <div role="tablist" aria-label="Línea" className="mb-3 flex gap-1 border-b border-border">
+          <div role="tablist" aria-label="Línea" className="mb-3 flex flex-wrap gap-1 border-b border-border">
             {WHATSAPP_LINES.map((l) => (
               <button
                 key={l}
@@ -189,7 +200,12 @@ function WhatsAppLayout() {
                 onClick={() =>
                   navigate({
                     to: '.',
-                    search: (prev) => ({ ...prev, whatsappLine: 'usuarios', whatsappWaiting: onlyWaiting ? undefined : true }),
+                    search: (prev) => ({
+                      ...prev,
+                      whatsappLine: 'usuarios',
+                      whatsappWaiting: onlyWaiting ? undefined : true,
+                      whatsappUnanswered: undefined,
+                    }),
                   })
                 }
                 className={cn(
@@ -203,6 +219,37 @@ function WhatsAppLayout() {
                 <span className="tabular-nums">{waiting.ids.size}</span>
               </button>
             ) : null}
+            <button
+              type="button"
+              aria-pressed={onlyUnanswered}
+              title="El último mensaje es de la otra persona, esté leído o no. En Usuarios no cuenta los que atiende el bot."
+              onClick={() =>
+                navigate({
+                  to: '.',
+                  search: (prev) => ({
+                    ...prev,
+                    whatsappLine: line,
+                    whatsappWaiting: undefined,
+                    whatsappUnanswered: onlyUnanswered ? undefined : true,
+                  }),
+                })
+              }
+              className={cn(
+                'mb-1 ml-2 flex items-center gap-1.5 self-center rounded-full border px-2.5 py-0.5 text-xs font-medium',
+                onlyUnanswered
+                  ? 'border-status-yellow/40 bg-status-yellow-bg text-status-yellow'
+                  : 'border-border text-muted-foreground hover:text-foreground',
+              )}
+            >
+              Sin responder
+              <span className="tabular-nums">
+                {unanswered.length}
+                {nextCursor ? '+' : ''}
+              </span>
+            </button>
+            {nextCursor ? (
+              <span className="self-center text-xs text-muted-foreground">sobre las conversaciones cargadas</span>
+            ) : null}
             {conversations.some((c) => !c.line) ? (
               // Sólo contra un backend sin `line`: ahí la pestaña se deduce por el número.
               <span className="ml-auto self-center text-xs text-muted-foreground">
@@ -213,11 +260,11 @@ function WhatsAppLayout() {
           <div
             ref={frame.ref}
             style={frame.height === null ? undefined : { height: frame.height }}
-            className="grid h-[calc(100dvh-12rem)] min-h-80 overflow-hidden rounded-lg border border-border bg-surface md:grid-cols-[22rem_1fr]"
+            className="grid h-[calc(100dvh-12rem)] min-h-80 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden rounded-lg border border-border bg-surface md:grid-cols-[22rem_minmax(0,1fr)]"
           >
             <aside
               className={cn(
-                'min-h-0 overflow-y-auto border-border md:border-r',
+                'min-h-0 min-w-0 overflow-y-auto border-border md:border-r',
                 conversationId ? 'hidden md:block' : 'block',
               )}
               aria-label="Conversaciones"
@@ -227,11 +274,14 @@ function WhatsAppLayout() {
                 emptyText={
                   onlyWaiting
                     ? 'Nadie está esperando a una persona.'
+                    : onlyUnanswered
+                    ? 'Todo respondido en esta línea.'
                     : line === 'usuarios'
                     ? 'Todavía no hay conversaciones de usuarios en esta línea.'
                     : 'Todavía no hay conversaciones de proveedores.'
                 }
-                hiddenUnread={onlyWaiting ? 0 : hiddenUnread(line, conversations, counts, nextCursor !== null)}
+                showWait={onlyUnanswered}
+                hiddenUnread={onlyWaiting || onlyUnanswered ? 0 : hiddenUnread(line, conversations, counts, nextCursor !== null)}
                 activeId={conversationId}
                 nowMs={nowMs}
                 nextCursor={nextCursor}
@@ -239,7 +289,7 @@ function WhatsAppLayout() {
                 onLoadMore={() => void loadMore()}
               />
             </aside>
-            <section className={cn('min-h-0', conversationId ? 'block' : 'hidden md:block')}>
+            <section className={cn('min-h-0 min-w-0', conversationId ? 'block' : 'hidden md:block')}>
               <Outlet />
             </section>
           </div>

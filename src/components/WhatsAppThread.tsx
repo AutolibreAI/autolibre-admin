@@ -325,7 +325,7 @@ export function WhatsAppThread({ initial, onBack }: { initial: ThreadPage; onBac
   const replyState = effectiveReplyState(conversation, nowMs)
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 min-w-0 flex-col">
       <ThreadHeader
         onBack={onBack}
         conversation={conversation}
@@ -391,7 +391,7 @@ function ThreadHeader({
   onBack?: () => void
 }) {
   return (
-    <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3">
+    <header className="flex shrink-0 flex-wrap items-start justify-between gap-3 border-b border-border px-4 py-3">
       <div className="flex min-w-0 items-start gap-2">
         {onBack ? (
           <button type="button" onClick={onBack} className="mt-0.5 text-muted-foreground hover:text-foreground" aria-label="Volver a la lista">
@@ -578,7 +578,7 @@ function MessageContent({ m, onAttachmentChange }: { m: WhatsAppMessage; onAttac
 function MessageBody({ m }: { m: WhatsAppMessage }) {
   switch (m.kind) {
     case 'text':
-      return <p className="whitespace-pre-wrap break-words">{m.text}</p>
+      return <p className="whitespace-pre-wrap wrap-anywhere">{m.text}</p>
     case 'media':
       // Sólo adjuntos: los dibuja `MessageContent`. Sin ninguno (no debería pasar) queda la etiqueta.
       return m.attachments.length > 0 ? null : (
@@ -592,11 +592,11 @@ function MessageBody({ m }: { m: WhatsAppMessage }) {
         <div>
           <p className="font-medium">Plantilla: {m.template?.label ?? m.template?.name ?? 'sin nombre'}</p>
           {vars.length > 0 ? (
-            <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 text-xs text-muted-foreground">
+            <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 text-xs text-muted-foreground">
               {vars.map(([k, v]) => (
                 <Fragment key={k}>
                   <dt>{k}</dt>
-                  <dd className="break-words text-foreground">{v}</dd>
+                  <dd className="wrap-anywhere text-foreground">{v}</dd>
                 </Fragment>
               ))}
             </dl>
@@ -665,7 +665,7 @@ function MessageBubble({
     <div className={cn('mb-2 flex', out ? 'justify-end' : 'justify-start')}>
       <div
         className={cn(
-          'max-w-[75%] rounded-lg border px-3 py-2 text-sm',
+          'min-w-0 max-w-[75%] wrap-anywhere rounded-lg border px-3 py-2 text-sm',
           out ? 'border-brand-muted bg-brand-soft' : 'border-border bg-surface',
           failed && 'border-status-red/40',
         )}
@@ -705,11 +705,11 @@ function PendingBubble({
     <div className="mb-2 flex justify-end">
       <div
         className={cn(
-          'max-w-[75%] rounded-lg border px-3 py-2 text-sm',
+          'min-w-0 max-w-[75%] wrap-anywhere rounded-lg border px-3 py-2 text-sm',
           p.state === 'failed' ? 'border-status-red/40 bg-status-red-bg' : 'border-brand-muted bg-brand-soft',
         )}
       >
-        <p className="whitespace-pre-wrap break-words">{p.text}</p>
+        <p className="whitespace-pre-wrap wrap-anywhere">{p.text}</p>
         <div className="mt-1 flex items-center justify-end gap-1 text-[11px] text-muted-foreground">
           {p.state === 'sending' ? (
             // Optimista: el tilde aparece al apretar Enviar. Si el envío falla,
@@ -803,7 +803,7 @@ function Composer({
 
   return (
     <form
-      className="border-t border-border bg-surface px-4 py-3"
+      className="shrink-0 border-t border-border bg-surface px-4 py-3"
       onSubmit={(e) => {
         e.preventDefault()
         void submit()
@@ -830,7 +830,8 @@ function Composer({
         }}
         rows={2}
         placeholder="Escribí un mensaje (Enter envía, Shift+Enter agrega un renglón)"
-        className="resize-none"
+        // La caja crece con el texto: con tope, para que «Enviar» no se vaya de la pantalla.
+        className="max-h-32 resize-none overflow-y-auto wrap-anywhere"
       />
       <div className="mt-2 flex items-center justify-between gap-3 text-xs text-muted-foreground">
         <span className={cn(tooLong && 'text-status-red')}>

@@ -11,6 +11,8 @@ import { SortHeader } from '~/components/SortHeader'
 import { SearchInput } from '~/components/SearchInput'
 import { useProposalFacts } from '~/components/useProposalFacts'
 import { ProposalLoadStatus as LoadStatus } from '~/components/ProposalLoadStatus'
+import { RatingValue } from '~/components/PartnerReviews'
+import { formatRating, type PartnerRating } from '~/lib/partner-reviews'
 import { PackageComposer } from '~/components/PartnerPackages'
 import { PageHeader, SsrTag } from '~/components/PageHeader'
 import { Badge } from '~/components/ui/badge'
@@ -85,6 +87,7 @@ export const Route = createFileRoute('/_authed/partners/propuestas')({
       zone: p.coverageZone || null,
       categories: p.categories,
       createdAt: p.createdAt,
+      rating: p.rating,
     }))
     return { requests, partners: list, facts }
   },
@@ -100,6 +103,7 @@ interface Row {
   zone: string | null
   categories: Array<{ slug: string; name: string }>
   createdAt: string
+  rating: PartnerRating | null
   monthSent: number
   facts: ProviderFacts | null
 }
@@ -174,6 +178,10 @@ function Providers() {
         return r.facts?.package?.balance ?? null
       case 'owed':
         return r.facts?.owed ?? null
+      case 'rating':
+        return r.rating?.average ?? null
+      case 'reviews':
+        return r.rating?.count ?? null
     }
   }
   const sign = search.providerDir === 'asc' ? 1 : -1
@@ -227,6 +235,8 @@ function Providers() {
         r.facts?.package?.balance ?? '',
         r.facts?.package ? feeDay(r.facts.package.expiresOn) : '',
         r.facts?.owed ?? '',
+        r.rating ? formatRating(r.rating) : '',
+        r.rating?.count ?? '',
       ]),
     )
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }))
@@ -400,7 +410,7 @@ function Providers() {
         <Empty>Ningún proveedor coincide con los filtros.</Empty>
       ) : (
         <div className="overflow-x-auto rounded-lg border border-border bg-card">
-          <Table className="min-w-[1500px]">
+          <Table className="min-w-[1650px]">
             <TableHeader>
               <TableRow>
                 <Th label="Taller" k="name" />
@@ -415,6 +425,8 @@ function Providers() {
                 <TableHead>Primer trabajo gratis</TableHead>
                 <Th label="Paquete vigente" k="package" />
                 <Th label="Por cobrar" k="owed" align="right" title="Pendiente + avisado en Partners › Liquidaciones." />
+                <Th label="Calificación" k="rating" align="right" title="Promedio de sus reseñas, el mismo que la app." />
+                <Th label="Reseñas" k="reviews" align="right" />
                 <TableHead />
               </TableRow>
             </TableHeader>
@@ -428,7 +440,7 @@ function Providers() {
                   />
                   {composerFor === r.id && facts.available ? (
                     <TableRow>
-                      <TableCell colSpan={13} className="whitespace-normal bg-canvas">
+                      <TableCell colSpan={15} className="whitespace-normal bg-canvas">
                         <PackageComposer
                           partnerId={r.id}
                           partnerName={r.name}
@@ -513,6 +525,10 @@ function ProviderRow({ row: r, canAddPackage, onAddPackage }: { row: Row; canAdd
           <span className="text-muted-foreground">$ 0</span>
         )}
       </TableCell>
+      <TableCell className="text-right">
+        <RatingValue rating={r.rating} />
+      </TableCell>
+      <TableCell className="text-right tabular-nums">{r.rating ? formatInt(r.rating.count) : dash}</TableCell>
       <TableCell>
         {canAddPackage ? (
           <Button size="sm" variant="ghost" className="h-7 whitespace-nowrap" onClick={onAddPackage}>

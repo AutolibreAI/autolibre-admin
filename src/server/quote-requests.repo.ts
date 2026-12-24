@@ -5,6 +5,7 @@ import { sql, sqlOne, withTransaction } from './db'
 import { readQuoteGeocode } from './quote-geocode.repo'
 import { quoteResponsesAvailable } from './quote-responses.repo'
 import { quoteProposalsAvailability } from './quote-proposals.repo'
+import { QUOTE_USER_FLOW_COLUMNS, quoteUserFlowProvenanceAvailable } from './quote-user-flow.repo'
 import { mapTaskRow, type TaskRow } from './users.repo'
 import { lookupDtc } from './dtc-catalog'
 import { METRICS_TZ, type GrowthUnit } from '~/lib/ops'
@@ -888,6 +889,10 @@ interface ListRow {
   photo_count?: number | string | null
   location_address?: string | null
   location_locality?: string | null
+  first_proposal_at?: Date | string | null
+  has_selection?: boolean | null
+  user_outcome_source?: string | null
+  followup_sent_at?: Date | string | null
 }
 
 /** Campo por campo, nunca un spread de la fila — mismo criterio que `mapCensus`. */
@@ -935,6 +940,10 @@ function mapListRow(r: ListRow): QuoteRequestListItem {
     enteredManually: r.entered_manually,
     builtByBot: r.built_by_bot,
     whatsappOptIn: r.whatsapp_opt_in,
+    firstProposalAt: toIso(r.first_proposal_at ?? null),
+    hasSelection: r.has_selection === true,
+    userOutcomeSource: r.user_outcome_source === 'operator' || r.user_outcome_source === 'user' ? r.user_outcome_source : null,
+    followupSentAt: toIso(r.followup_sent_at ?? null),
   }
 }
 
@@ -964,6 +973,8 @@ const SORT_COLUMNS: Record<QuoteSortKey, string> = {
   toContact: 'minutes_to_contact',
   toAnswer: 'minutes_to_answer',
   notes: 'note_count',
+  // La acción no es una columna: la ordena el server function sobre las filas.
+  action: 'created_at',
 }
 
 /**
@@ -980,6 +991,14 @@ const SORT_COLUMNS: Record<QuoteSortKey, string> = {
  * Corta en 500 y no pagina — mismo criterio que `/usuarios`: si molesta, el
  * arreglo es buscar mejor.
  */
+/**
+ * Tope de la CONSULTA. Lo que viaja a la pantalla se corta en
+ * `QUOTE_LIST_LIMIT` en el server function, DESPUÉS de calcular la acción de
+ * cada pedido: es una regla en TypeScript (`~/lib/quote-next-action`), así que
+ * filtrar, ordenar y contar por acción tiene que ver todas las filas.
+ */
+const LIST_QUERY_LIMIT = 5000
+
 export async function listQuoteRequests(
   search: QuoteRequestSearch,
   opts: { signal?: AbortSignal } = {},
@@ -1069,7 +1088,7 @@ export async function listQuoteRequests(
     ) s
     ${where.length ? `where ${where.join(' and ')}` : ''}
     order by ${SORT_COLUMNS[search.sort]} ${search.dir} nulls last, created_at, id
-    limit 500
+    limit ${LIST_QUERY_LIMIT}
     `,
     params,
   )
@@ -1139,14 +1158,16 @@ async function whatsappOptInSql(): Promise<string> {
 }
 
 async function listExtraColumns(): Promise<{ columns: string; proposalsAvailable: boolean }> {
-  const [row, proposalsAvailable, textSource, whatsappOptIn] = await Promise.all([
-    sqlOne<{ has_files: boolean; has_origin: boolean }>(
+  const [row, proposalsAvailable, textSource, whatsappOptIn, provenance] = await Promise.all([
+    sqlOne<{ has_files: boolean; has_origin: boolean; has_followup: boolean }>(
       `select to_regclass('public.quote_request_files') is not null as has_files,
-              to_regclass('ops.quote_request_origin') is not null as has_origin`,
+              to_regclass('ops.quote_request_origin') is not null as has_origin,
+              to_regclass('ops.quote_followup_send') is not null as has_followup`,
     ),
     quoteProposalsAvailability(),
     vehicleTextSource(),
     whatsappOptInSql(),
+    quoteUserFlowProvenanceAvailable(),
   ])
   // Con la 032, la columna del backend; sin ella, la tabla vieja de `ops`.
   const vehicleText =
@@ -1164,9 +1185,22 @@ async function listExtraColumns(): Promise<{ columns: string; proposalsAvailable
   const photoCount = row?.has_files
     ? `(select count(*)::int from quote_request_files qf where qf.quote_request_id = qr.id)`
     : `null::int`
+  // Para la acción y los chips del listado (`~/lib/quote-next-action`).
+  const firstProposalAt = proposalsAvailable
+    ? `(select min(pr.created_at) from quote_request_proposals pr where pr.quote_request_id = qr.id and pr.withdrawn_at is null)`
+    : `null::timestamptz`
+  const hasSelection = proposalsAvailable ? `qr.selected_proposal_id is not null` : `false`
+  const outcomeSource = provenance ? `qr.${QUOTE_USER_FLOW_COLUMNS.outcomeSource}::text` : `null::text`
+  const followupSentAt = row?.has_followup
+    ? `(select fs.sent_at from ops.quote_followup_send fs where fs.quote_request_id = qr.id)`
+    : `null::timestamptz`
   return {
     proposalsAvailable,
     columns: `,
+  ${firstProposalAt} as first_proposal_at,
+  ${hasSelection} as has_selection,
+  ${outcomeSource} as user_outcome_source,
+  ${followupSentAt} as followup_sent_at,
   ${photoCount} as photo_count,
   ${whatsappOptIn} as whatsapp_opt_in,
   qr.location_address,

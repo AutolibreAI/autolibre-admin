@@ -87,6 +87,8 @@ export const PROVIDER_SORT_KEYS = [
   'confirmedMonth',
   'package',
   'owed',
+  'rating',
+  'reviews',
 ] as const
 export type ProviderSortKey = (typeof PROVIDER_SORT_KEYS)[number]
 export const PROVIDER_TEXT_SORT_KEYS: ReadonlySet<ProviderSortKey> = new Set(['name', 'zone', 'status', 'sourcer'])
@@ -129,4 +131,6 @@ export const PROVIDERS_CSV_HEADER = [
   'Paquete vigente: saldo',
   'Paquete vigente: vence',
   'Por cobrar',
+  'Calificación',
+  'Reseñas',
 ] as const

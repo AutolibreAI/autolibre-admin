@@ -20,6 +20,15 @@ import {
   TableHeader,
   TableRow,
 } from '~/components/ui/table'
+import { listInsuranceInquiriesFn } from '~/fn/inquiries'
+import { InquiriesUnavailable, InquiryCode, InquiryPhone } from '~/components/InquiryCells'
+import {
+  INSURANCE_COVERAGE_LABELS,
+  inquiryCode,
+  inquiryLabel,
+  type InquiriesResult,
+  type InsuranceInquiry,
+} from '~/lib/inquiries'
 import { formatDate, formatInt } from '~/lib/format'
 import { cn } from '~/lib/utils'
 
@@ -47,18 +56,20 @@ export const Route = createFileRoute('/_authed/leads/seguros')({
   loaderDeps: ({ search }) => search,
 
   /**
-   * Dos consultas, un `Promise.all`. Ninguna es notoriamente más cara que la
+   * Tres consultas, un `Promise.all`. Ninguna es notoriamente más cara que la
    * otra (decenas de filas), así que no hay nada que transmitir — un `Await`
    * sería una frontera de Suspense sin nada del otro lado. Mismo criterio que
    * `/operacion`.
    */
   loader: async ({ deps, abortController }) => {
     const signal = abortController.signal
-    const [rows, summary] = await Promise.all([
+    const [rows, summary, inquiries] = await Promise.all([
       listExpiringInsurancesFn({ data: deps, signal }),
       insuranceSummaryFn({ signal }),
+      // Las consultas de la web (SG-n). Son otra cosa que las pólizas: van en su propio bloque.
+      listInsuranceInquiriesFn({ signal }),
     ])
-    return { rows, summary }
+    return { rows, summary, inquiries }
   },
 
   head: () => ({ meta: [{ title: 'Leads · Seguros — AutoLibre' }] }),
@@ -66,7 +77,7 @@ export const Route = createFileRoute('/_authed/leads/seguros')({
 })
 
 function Seguros() {
-  const { rows, summary } = Route.useLoaderData()
+  const { rows, summary, inquiries } = Route.useLoaderData()
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
 
@@ -74,9 +85,13 @@ function Seguros() {
     <>
       <PageHeader
         title="Seguros"
-        subtitle="Pólizas por vencer — la cola para ofrecer alternativas."
+        subtitle="Las consultas de la web y las pólizas por vencer."
         actions={<SsrTag>ssr: full</SsrTag>}
       />
+
+      <Inquiries result={inquiries} />
+
+      <h2 className="mb-3 font-heading text-base font-semibold">Pólizas por vencer</h2>
 
       <SummaryTiles summary={summary} />
 
@@ -265,5 +280,60 @@ function InsuranceRow({ row }: { row: ExpiringInsurance }) {
         )}
       </TableCell>
     </TableRow>
+  )
+}
+
+/** Consultas de seguro de la web (`inquiries`, SG-n). Sólo lectura, la más nueva primero. */
+function Inquiries({ result }: { result: InquiriesResult<InsuranceInquiry> }) {
+  const dash = <span className="text-muted-foreground">—</span>
+  return (
+    <section className="mb-8">
+      <h2 className="mb-3 font-heading text-base font-semibold">
+        Consultas de la web{result.available ? ` (${formatInt(result.rows.length)})` : ''}
+      </h2>
+      {!result.available ? (
+        <InquiriesUnavailable />
+      ) : result.rows.length === 0 ? (
+        <p className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground">
+          Todavía no entró ninguna consulta de seguro por la web.
+        </p>
+      ) : (
+        <div className="overflow-x-auto rounded-lg border border-border bg-card">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Consulta</TableHead>
+                <TableHead>Nombre</TableHead>
+                <TableHead>Teléfono</TableHead>
+                <TableHead className="text-right">Edad</TableHead>
+                <TableHead>Código postal</TableHead>
+                <TableHead>Patente</TableHead>
+                <TableHead>Cobertura</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {result.rows.map((r) => (
+                <TableRow key={r.id}>
+                  <TableCell>
+                    <InquiryCode kind="insurance" publicNumber={r.publicNumber} createdAt={r.createdAt} />
+                  </TableCell>
+                  <TableCell>{r.contactName}</TableCell>
+                  <TableCell>
+                    <InquiryPhone
+                      phone={r.contactPhone}
+                      greeting={`Hola ${r.contactName}, te escribimos de AutoLibre por tu consulta de seguro ${inquiryCode('insurance', r.publicNumber)}.`}
+                    />
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{r.age ?? dash}</TableCell>
+                  <TableCell className="tabular-nums">{r.postalCode ?? dash}</TableCell>
+                  <TableCell className="font-mono font-semibold tracking-wider">{r.plate ?? dash}</TableCell>
+                  <TableCell>{inquiryLabel(INSURANCE_COVERAGE_LABELS, r.coverage)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      )}
+    </section>
   )
 }

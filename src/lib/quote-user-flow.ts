@@ -155,8 +155,124 @@ export function initialResolutionChoice(
   return null
 }
 
-/** Sentinela: la declaración se guardó y el cierre falló. Lo que sigue es el error del cierre. */
+/**
+ * Los pasos de «Resultado y cierre», EN EL ORDEN en que se guardan. No son
+ * atómicos (dos van por HTTP y tres por SQL): si uno falla, los anteriores ya
+ * quedaron. El taller va primero porque el backend no deja elegir la propuesta
+ * en un pedido cerrado.
+ */
+export const QUOTE_RESOLVE_STEPS = ['workshop', 'finalAmount', 'declaration', 'close'] as const
+export type QuoteResolveStep = (typeof QUOTE_RESOLVE_STEPS)[number]
+
+export const QUOTE_RESOLVE_STEP_LABELS: Record<QuoteResolveStep, string> = {
+  workshop: 'el taller',
+  finalAmount: 'cuánto pagó y qué le hicieron',
+  declaration: 'lo que dijo la persona',
+  close: 'el cierre del pedido',
+}
+
+/**
+ * Sentinela: algún paso se guardó y otro falló.
+ * `QUOTE_RESOLVE_PARTIAL:<pasos guardados, con coma>|<error del que falló>`.
+ */
 export const QUOTE_RESOLVE_PARTIAL = 'QUOTE_RESOLVE_PARTIAL:'
+
+export function resolvePartialMessage(saved: ReadonlyArray<QuoteResolveStep>, cause: unknown): string {
+  return `${QUOTE_RESOLVE_PARTIAL}${saved.join(',')}|${cause instanceof Error ? cause.message : String(cause)}`
+}
+
+/** `null` si no es un guardado a medias. `error` es el mensaje original del paso que falló. */
+export function parseResolvePartial(cause: unknown): { saved: Array<QuoteResolveStep>; error: string } | null {
+  const raw = cause instanceof Error ? cause.message : String(cause)
+  const at = raw.indexOf(QUOTE_RESOLVE_PARTIAL)
+  if (at < 0) return null
+  const rest = raw.slice(at + QUOTE_RESOLVE_PARTIAL.length)
+  const bar = rest.indexOf('|')
+  if (bar < 0) return null
+  const names = rest.slice(0, bar).split(',')
+  return { saved: QUOTE_RESOLVE_STEPS.filter((s) => names.includes(s)), error: rest.slice(bar + 1) }
+}
+
+const joinSteps = (steps: ReadonlyArray<QuoteResolveStep>): string => {
+  const l = steps.map((s) => QUOTE_RESOLVE_STEP_LABELS[s])
+  return l.length <= 1 ? (l[0] ?? '') : `${l.slice(0, -1).join(', ')} y ${l[l.length - 1]}`
+}
+
+/** «Se guardó X. NO se guardó Y.»: `sent` son los pasos que iban en el pedido. */
+export function resolvePartialText(sent: ReadonlyArray<QuoteResolveStep>, saved: ReadonlyArray<QuoteResolveStep>): string {
+  const missing = sent.filter((s) => !saved.includes(s))
+  return `Ya se guardó: ${joinSteps(saved)}. NO se guardó: ${joinSteps(missing)}.`
+}
+
+/** Lo que falta mandar después de un guardado a medias: «Reintentar» no repite lo que ya entró. */
+export function remainingResolveSteps<T extends Partial<Record<QuoteResolveStep, unknown>>>(
+  payload: T,
+  saved: ReadonlyArray<QuoteResolveStep>,
+): T {
+  const next = { ...payload }
+  for (const s of saved) delete next[s]
+  return next
+}
+
+// ── «¿A qué taller fue?» (2026-12-24) ───────────────────────────────────────
+
+/**
+ * Lo que hace falta saber para no preguntar de más: si ya hay taller, no se
+ * pregunta. Se lee al abrir el formulario (la ficha y el tablero igual).
+ */
+export interface QuoteHiredWorkshopContext {
+  /** El taller de la propuesta elegida, de la red o de afuera. */
+  selectedName: string | null
+  /** El taller atribuido en Liquidaciones (038), si no hay elegida. */
+  attributedName: string | null
+  /** Propuestas activas del pedido. `partnerId` null = taller de afuera. */
+  proposals: Array<{ id: string; partnerId: string | null; name: string }>
+  /** Los proveedores activos de la red. */
+  partners: Array<{ id: string; name: string; zone: string }>
+  /** Sin la 038 no se puede atribuir a un proveedor sin propuesta. */
+  attributionAvailable: boolean
+}
+
+/** La respuesta del operador. `null` = todavía no contestó. */
+export type HiredWorkshopAnswer =
+  | { kind: 'proposal'; proposalId: string }
+  | { kind: 'partner'; partnerId: string }
+  | { kind: 'outside'; name: string }
+  | { kind: 'unknown' }
+
+/** Sólo con «Fue», sin taller conocido y sin contacto directo (ése ya lo pregunta). */
+export function needsHiredWorkshop(
+  choice: QuoteResolutionChoice | null,
+  ctx: Pick<QuoteHiredWorkshopContext, 'selectedName' | 'attributedName'>,
+  hasDirectContact: boolean,
+): boolean {
+  return choice === 'hired' && !hasDirectContact && ctx.selectedName === null && ctx.attributedName === null
+}
+
+export type ResolveWorkshop = { proposalId: string } | { partnerId: string }
+
+/**
+ * Qué se guarda con cada respuesta. En un pedido CERRADO el backend no deja
+ * elegir la propuesta: si es de un proveedor de la red, va la atribución de
+ * Liquidaciones. «De afuera» y «No sé» no guardan taller.
+ */
+export function hiredWorkshopWrite(
+  answer: HiredWorkshopAnswer,
+  proposals: QuoteHiredWorkshopContext['proposals'],
+  open: boolean,
+): ResolveWorkshop | null {
+  if (answer.kind === 'partner') return { partnerId: answer.partnerId }
+  if (answer.kind !== 'proposal') return null
+  if (open) return { proposalId: answer.proposalId }
+  const partnerId = proposals.find((p) => p.id === answer.proposalId)?.partnerId ?? null
+  return partnerId ? { partnerId } : null
+}
+
+/** El renglón que «De afuera» agrega a la nota del cierre. */
+export function outsideWorkshopNote(name: string): string {
+  const n = name.trim().replace(/\s+/g, ' ')
+  return n ? `Fue a un taller de afuera: ${n}` : 'Fue a un taller de afuera'
+}
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 

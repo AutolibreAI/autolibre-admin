@@ -48,6 +48,8 @@ export interface PartnerListItem {
   invisible: boolean
   /** `founding` = Aliado. Lo usa el mapa para el color del pin. */
   tier: string
+  /** El promedio de sus reseñas, el mismo que la app. `null` = sin reseñas (o base sin la tabla). */
+  rating: { average: number; count: number } | null
   /** Para la vista de mapa. `null` = sin coordenadas cargadas. */
   location: { lat: number; lng: number } | null
   /**
@@ -212,6 +214,8 @@ export const PARTNER_LIST_SORT_KEYS = [
   'name',
   'zone',
   'status',
+  'rating',
+  'reviews',
 ] as const
 export type PartnerListSortKey = (typeof PARTNER_LIST_SORT_KEYS)[number]
 

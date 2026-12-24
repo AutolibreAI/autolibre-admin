@@ -18,7 +18,6 @@ import {
   isAutoContacted,
   quoteBoardColumn,
   quoteNeedsManualContact,
-  quoteProposalTotal,
   type QuoteBoardColumn,
   quoteCancellationReasonLabel,
   quoteChannelSourceLabel,
@@ -31,7 +30,8 @@ import {
   type QuoteRequestStatus,
 } from '~/lib/quote-requests'
 import { DuplicateCloseForm, ProposalsCountField, isValidProposalsCount } from '~/components/QuoteRequestActions'
-import { QuoteVehicleWarnings, quoteAgeLabel } from '~/components/QuoteRequestCells'
+import { QuoteStateChips, QuoteVehicleWarnings, quoteAgeLabel } from '~/components/QuoteRequestCells'
+import type { QuoteNextAction } from '~/lib/quote-next-action'
 import { Button } from '~/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '~/components/ui/dialog'
 import { formatInt } from '~/lib/format'
@@ -84,10 +84,13 @@ type Flash = { kind: 'error' | 'done'; text: string } | null
 export function QuoteBoard({
   rows,
   directContacts = {},
+  actions = {},
 }: {
   rows: ReadonlyArray<QuoteRequestListItem>
   /** Contacto directo (054) por id de pedido: la tarjeta lo dice y el cierre ofrece elegir el taller. */
   directContacts?: Record<string, QuoteDirectContact>
+  /** La acción de hoy por id de pedido (`quoteNextAction`). */
+  actions?: Record<string, QuoteNextAction>
 }) {
   const [dragging, setDragging] = useState<QuoteRequestListItem | null>(null)
   const [over, setOver] = useState<QuoteBoardColumn | null>(null)
@@ -193,6 +196,7 @@ export function QuoteBoard({
                         key={row.id}
                         row={row}
                         directContact={directContacts[row.id] ?? null}
+                        action={actions[row.id] ?? null}
                         dragging={dragging?.id === row.id}
                         onDragStart={(e) => {
                           // Firefox no arranca un arrastre sin `setData`.
@@ -256,12 +260,14 @@ function blockedReason(row: QuoteRequestListItem, column: QuoteBoardColumn): str
 function BoardCard({
   row,
   directContact,
+  action,
   dragging,
   onDragStart,
   onDragEnd,
 }: {
   row: QuoteRequestListItem
   directContact: QuoteDirectContact | null
+  action: QuoteNextAction | null
   dragging: boolean
   onDragStart: (e: DragEvent<HTMLElement>) => void
   onDragEnd: () => void
@@ -315,6 +321,10 @@ function BoardCard({
         )}
       </div>
 
+      <div className="mt-2">
+        <QuoteStateChips row={row} action={action} directContact={directContact !== null} />
+      </div>
+
       <div className="mt-2 truncate">{row.contactName ?? <span className="text-muted-foreground/70">sin nombre</span>}</div>
       <div className="text-xs">
         {row.plate ? <span className="font-mono font-semibold tracking-wider">{row.plate}</span> : null}
@@ -337,20 +347,6 @@ function BoardCard({
         {row.uncontacted && quoteNeedsManualContact(row.channel) ? (
           <span className="font-medium text-status-yellow">sin contactar</span>
         ) : null}
-        {row.status === 'answered' ? (
-          <span
-            className={cn(
-              'font-medium',
-              quoteProposalTotal(row) >= QUOTE_PROMISED_PROPOSALS ? 'text-status-green' : 'text-status-yellow',
-            )}
-          >
-            {formatInt(quoteProposalTotal(row))} de {QUOTE_PROMISED_PROPOSALS} propuestas
-          </span>
-        ) : row.responseCount !== null ? (
-          <span className={cn(row.responseCount > 0 && 'font-medium text-foreground')}>
-            {formatInt(row.responseCount)} {row.responseCount === 1 ? 'propuesta' : 'propuestas'}
-          </span>
-        ) : null}
         {row.photoCount ? (
           <span className="inline-flex items-center gap-1 text-foreground">
             <Camera className="size-3" aria-hidden />
@@ -366,7 +362,7 @@ function BoardCard({
               : ''}
           </span>
         ) : null}
-        {row.status === 'closed' && row.outcome ? <span>{quoteOutcomeLabel(row.outcome)}</span> : null}
+        {row.status === 'closed' && row.outcome === 'no_response' ? <span>{quoteOutcomeLabel(row.outcome)}</span> : null}
       </div>
 
     </article>

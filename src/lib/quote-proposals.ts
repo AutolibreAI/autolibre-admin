@@ -81,8 +81,8 @@ export interface QuoteProposal {
   /** Slug vigente del perfil público; sólo para un partner `active`. */
   partnerSlug: string | null
   /**
-   * Promedio de `partner_reviews` del partner (todas sus reseñas, no sólo las
-   * de este pedido). `null` = taller de afuera, sin reseñas, o base sin la tabla.
+   * Promedio de las reseñas del partner que CUENTAN (el pedido sigue como
+   * «contrató»), de todos sus pedidos: `~/server/partner-reviews.repo`. `null` = taller de afuera, sin reseñas, o base sin la tabla.
    */
   partnerRating: { average: number; count: number } | null
   /** `null` en las dos = "a confirmar". `0` = sin cargo. Con ítems, la suma de los obligatorios. */
