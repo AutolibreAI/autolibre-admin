@@ -1,14 +1,15 @@
 import { createServerFn } from '@tanstack/react-start'
 import { z } from 'zod'
 import {
-  enqueueCsvBatchSchema,
+  enqueueCsvBatchesSchema,
   sendSinfotomultasSchema,
   type EnqueueBatchResult,
+  type EnqueueCsvBatchesResult,
   type NotificationBatchSummary,
   type ResolvedUser,
 } from '~/lib/notification-batch'
 import { EFFECT_ACTIONS } from '~/lib/notification-effect'
-import { enqueueNotificationBatch, listNotificationBatches, resolveBatchUsers } from '~/server/notification-batch.repo'
+import { enqueueCsvBatches, enqueueNotificationBatch, listNotificationBatches, resolveBatchUsers } from '~/server/notification-batch.repo'
 import { sinfotomultasSegment } from '~/server/sinfotomultas.repo'
 import { adminMiddleware } from './middleware'
 
@@ -28,12 +29,10 @@ export const resolveBatchUsersFn = createServerFn({ method: 'POST' })
   )
   .handler(async ({ data }): Promise<Array<ResolvedUser>> => resolveBatchUsers(data.ids, data.emails))
 
-export const enqueueCsvBatchFn = createServerFn({ method: 'POST' })
+export const enqueueCsvBatchesFn = createServerFn({ method: 'POST' })
   .middleware([adminMiddleware])
-  .validator(enqueueCsvBatchSchema)
-  .handler(async ({ data, context }): Promise<EnqueueBatchResult> =>
-    enqueueNotificationBatch({ ...data, source: 'csv' }, context.user.id),
-  )
+  .validator(enqueueCsvBatchesSchema)
+  .handler(async ({ data, context }): Promise<EnqueueCsvBatchesResult> => enqueueCsvBatches(data, context.user.id))
 
 export const listNotificationBatchesFn = createServerFn({ method: 'GET' })
   .middleware([adminMiddleware])

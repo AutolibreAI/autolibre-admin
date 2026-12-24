@@ -55,19 +55,12 @@ test('previewBatchRows: largos, usuario, repetidos y dispositivo', () => {
   assert.deepEqual(rows[3]!.issues, ['invalid_user_id'])
   assert.deepEqual(rows[4]!.issues, ['user_not_found', 'invalid_target'])
   assert.equal(rows[5]!.ok, false) // U2 ya vino en la línea 3
-  assert.equal(B.batchItemsFromPreview(rows).length, 1)
+  assert.equal(B.groupBatches(rows, () => U1)[0]!.items.length, 1)
 })
 
 test('batchTargetFromRows: un solo objetivo por lote', () => {
   assert.deepEqual(B.batchTargetFromRows([{ ok: true, target: 'fines_claim' }, { ok: true, target: null }]), { target: 'fines_claim', conflict: false })
   assert.equal(B.batchTargetFromRows([{ ok: true, target: 'fines_claim' }, { ok: true, target: 'vehicle' }]).conflict, true)
-})
-
-test('enqueueCsvBatchSchema rechaza personas repetidas y textos largos', () => {
-  const base = { batchId: U1, label: 'Multas', targetAction: null }
-  assert.ok(B.enqueueCsvBatchSchema.safeParse({ ...base, items: [{ userId: U1, title: 'a', body: 'b' }] }).success)
-  assert.ok(!B.enqueueCsvBatchSchema.safeParse({ ...base, items: [{ userId: U1, title: 'a', body: 'b' }, { userId: U1, title: 'c', body: 'd' }] }).success)
-  assert.ok(!B.enqueueCsvBatchSchema.safeParse({ ...base, items: [{ userId: U1, title: 'x'.repeat(26), body: 'b' }] }).success)
 })
 
 test('brevoRows: sólo los que tienen mail', () => {

@@ -1,16 +1,18 @@
 import '@tanstack/react-start/server-only'
 
-import { sql, sqlOne } from './db'
+import { sql, sqlOne, withTransaction } from './db'
 import {
   NOTIFICATION_BATCH_UNAVAILABLE,
   type BatchSource,
   type EnqueueBatchResult,
+  type EnqueueCsvBatchesInput,
+  type EnqueueCsvBatchesResult,
   type NotificationBatchSummary,
   type ResolvedUser,
 } from '~/lib/notification-batch'
 
 /**
- * Push en lote (migración 055). Escribe sólo por `ops.enqueue_notification_batch`;
+ * Push en lote (migraciones 055 y 058). Escribe sólo por `ops.enqueue_notification_batch`;
  * lee el progreso de `notification_dispatch_requests` (lo que el cron todavía no
  * procesó) y de `notifications` (lo que ya es una notificación, por `source_id`).
  * → `~/lib/notification-batch`
@@ -24,23 +26,54 @@ export async function notificationBatchAvailable(): Promise<boolean> {
   return seen
 }
 
-export async function enqueueNotificationBatch(
-  input: {
-    batchId: string
-    source: BatchSource
-    label: string
-    targetAction: string | null
-    items: ReadonlyArray<{ userId: string; title: string; body: string; refs: ReadonlyArray<string> }>
-  },
-  actorId: string,
-): Promise<EnqueueBatchResult> {
+interface BatchInput {
+  batchId: string
+  source: BatchSource
+  label: string
+  targetAction: string | null
+  /** Hora de pared de Argentina (`AAAA-MM-DD HH:MM`): la convierte el SP. Sin ella sale ahora. */
+  sendAt?: string | null
+  items: ReadonlyArray<{ userId: string; title: string; body: string; refs: ReadonlyArray<string>; link?: string | null }>
+}
+interface EnqueueRow {
+  v: { batch_id: string; created: boolean; queued: number; no_token: number }
+}
+
+const ENQUEUE_SQL = `select ops.enqueue_notification_batch(
+  p_batch_id => $1, p_source => $2, p_label => $3, p_target_action => $4, p_items => $5::jsonb, p_actor_id => $6,
+  p_send_at_local => $7::timestamp) as v`
+
+function enqueueParams(input: BatchInput, actorId: string): Array<unknown> {
+  const items = input.items.map((i) => ({ user_id: i.userId, title: i.title, body: i.body, refs: i.refs, link_url: i.link ?? null }))
+  return [input.batchId, input.source, input.label, input.targetAction, JSON.stringify(items), actorId, input.sendAt ?? null]
+}
+
+/**
+ * Una carga del CSV: un lote por instante de envío, todos en UNA transacción. Si
+ * uno falla no entra ninguno, y sale el código del SP (`ALREADY_SCHEDULED`,
+ * `SEND_AT_IN_PAST`, …).
+ */
+export async function enqueueCsvBatches(input: EnqueueCsvBatchesInput, actorId: string): Promise<EnqueueCsvBatchesResult> {
   if (!(await notificationBatchAvailable())) throw new Error(NOTIFICATION_BATCH_UNAVAILABLE)
-  const items = input.items.map((i) => ({ user_id: i.userId, title: i.title, body: i.body, refs: i.refs }))
-  const row = await sqlOne<{ v: { batch_id: string; created: boolean; queued: number; no_token: number } }>(
-    `select ops.enqueue_notification_batch(
-       p_batch_id => $1, p_source => $2, p_label => $3, p_target_action => $4, p_items => $5::jsonb, p_actor_id => $6) as v`,
-    [input.batchId, input.source, input.label, input.targetAction, JSON.stringify(items), actorId],
-  )
+  return withTransaction(async (client) => {
+    const result: EnqueueCsvBatchesResult = { batches: input.batches.length, created: false, queued: 0, noToken: 0 }
+    for (const batch of input.batches) {
+      const { rows } = await client.query<EnqueueRow>(
+        ENQUEUE_SQL,
+        enqueueParams({ ...batch, source: 'csv', label: input.label, targetAction: input.targetAction }, actorId),
+      )
+      const v = rows[0]?.v
+      result.created ||= v?.created ?? false
+      result.queued += Number(v?.queued ?? 0)
+      result.noToken += Number(v?.no_token ?? 0)
+    }
+    return result
+  })
+}
+
+export async function enqueueNotificationBatch(input: BatchInput, actorId: string): Promise<EnqueueBatchResult> {
+  if (!(await notificationBatchAvailable())) throw new Error(NOTIFICATION_BATCH_UNAVAILABLE)
+  const row = await sqlOne<EnqueueRow>(ENQUEUE_SQL, enqueueParams(input, actorId))
   const v = row?.v
   return {
     batchId: input.batchId,

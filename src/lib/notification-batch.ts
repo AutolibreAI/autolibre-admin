@@ -31,20 +31,6 @@ const batchItemSchema = z.object({
   link: z.string().refine(isBatchLink, 'INVALID_BATCH_LINK').nullable().default(null),
 })
 
-export const enqueueCsvBatchSchema = z
-  .object({
-    /** Lo genera el cliente al abrir la vista previa: reintentar con el mismo id no repite el push. */
-    batchId: z.uuid(),
-    label: z.string().trim().min(1, 'Poné un nombre al envío.').max(120),
-    targetAction: z.enum(EFFECT_ACTIONS).nullable(),
-    items: z.array(batchItemSchema).min(1).max(BATCH_MAX_ITEMS),
-  })
-  .superRefine((v, ctx) => {
-    if (new Set(v.items.map((i) => i.userId)).size !== v.items.length)
-      ctx.addIssue({ code: 'custom', path: ['items'], message: 'Hay una persona repetida.' })
-  })
-export type EnqueueCsvBatchInput = z.infer<typeof enqueueCsvBatchSchema>
-
 /** Una carga del CSV: un lote por instante de envío. Entran todos o ninguno. */
 export const enqueueCsvBatchesSchema = z
   .object({
@@ -81,6 +67,14 @@ export type SendSinfotomultasInput = z.infer<typeof sendSinfotomultasSchema>
 
 export interface EnqueueBatchResult {
   batchId: string
+  created: boolean
+  queued: number
+  noToken: number
+}
+
+/** Una carga del CSV: la suma de sus lotes. `created: false` = ya estaba cargada. */
+export interface EnqueueCsvBatchesResult {
+  batches: number
   created: boolean
   queued: number
   noToken: number
@@ -293,11 +287,6 @@ export function batchTargetFromRows(rows: ReadonlyArray<Pick<BatchPreviewRow, 't
   return { target: only && (EFFECT_ACTIONS as ReadonlyArray<string>).includes(only) ? (only as EffectAction) : null, conflict: false }
 }
 
-/** Lo que se le manda al servidor: sólo filas sin problemas. */
-export function batchItemsFromPreview(rows: ReadonlyArray<BatchPreviewRow>): EnqueueCsvBatchInput['items'] {
-  return rows.filter((r) => r.ok && r.user).map((r) => ({ userId: r.user!.id, title: r.title, body: r.body, refs: [], link: r.link }))
-}
-
 /** Las filas sin problemas, en un lote por instante: primero lo que sale ahora, después por fecha. */
 export function groupBatches(rows: ReadonlyArray<BatchPreviewRow>, newId: () => string): EnqueueCsvBatchesInput['batches'] {
   const byInstant = new Map<string | null, Array<BatchPreviewRow>>()
@@ -309,7 +298,11 @@ export function groupBatches(rows: ReadonlyArray<BatchPreviewRow>, newId: () => 
   }
   return [...byInstant]
     .sort(([a], [b]) => (a ?? '').localeCompare(b ?? ''))
-    .map(([sendAt, group]) => ({ batchId: newId(), sendAt, items: batchItemsFromPreview(group) }))
+    .map(([sendAt, group]) => ({
+      batchId: newId(),
+      sendAt,
+      items: group.map((r) => ({ userId: r.user!.id, title: r.title, body: r.body, refs: [], link: r.link })),
+    }))
 }
 
 /** Para mandar por mail (Brevo) a quienes no tienen dispositivo: nombre, mail y el texto armado. */

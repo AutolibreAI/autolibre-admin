@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { createFileRoute, useRouter } from '@tanstack/react-router'
 import { Download, FileUp, Send } from 'lucide-react'
-import { enqueueCsvBatchFn, listNotificationBatchesFn, resolveBatchUsersFn } from '~/fn/notification-batch'
+import { enqueueCsvBatchesFn, listNotificationBatchesFn, resolveBatchUsersFn } from '~/fn/notification-batch'
 import { NotificationBatchList } from '~/components/NotificationBatches'
 import { PageHeader, SsrTag } from '~/components/PageHeader'
 import { Button } from '~/components/ui/button'
@@ -14,14 +14,15 @@ import {
   BATCH_MAX_ITEMS,
   BATCH_ROW_ISSUE_LABELS,
   BATCH_TITLE_MAX,
-  batchItemsFromPreview,
   batchTargetFromRows,
   brevoRows,
+  groupBatches,
   parseBatchCsv,
   previewBatchRows,
   readableBatchError,
   type BatchPreviewRow,
-  type EnqueueBatchResult,
+  type EnqueueCsvBatchesInput,
+  type EnqueueCsvBatchesResult,
   type ResolvedUser,
 } from '~/lib/notification-batch'
 import { EFFECT_ACTIONS, EFFECT_ACTION_LABELS, type EffectAction } from '~/lib/notification-effect'
@@ -78,11 +79,11 @@ function CsvComposer() {
   const [parseError, setParseError] = useState<string | null>(null)
   const [label, setLabel] = useState('')
   const [target, setTarget] = useState<EffectAction | ''>('')
-  const [batchId, setBatchId] = useState<string | null>(null)
+  const [batches, setBatches] = useState<EnqueueCsvBatchesInput['batches'] | null>(null)
   const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [done, setDone] = useState<EnqueueBatchResult | null>(null)
+  const [done, setDone] = useState<EnqueueCsvBatchesResult | null>(null)
   const inFlight = useRef(false)
 
   async function load(file: File) {
@@ -120,8 +121,8 @@ function CsvComposer() {
       setTarget(fromRows.target ?? '')
       if (fromRows.conflict) setParseError('Las filas traen objetivos distintos: un envío tiene uno solo. Elegilo abajo.')
       setLabel(file.name.replace(/\.csv$/i, ''))
-      // El id del lote nace con la vista previa: reintentar no repite el push.
-      setBatchId(crypto.randomUUID())
+      // Los ids de los lotes nacen con la vista previa: reintentar no repite el push.
+      setBatches(groupBatches(preview, () => crypto.randomUUID()))
     } catch (cause) {
       setParseError(readableBatchError(cause))
     } finally {
@@ -135,17 +136,17 @@ function CsvComposer() {
   const bad = (rows?.length ?? 0) - okRows.length
 
   async function send() {
-    if (inFlight.current || !rows || !batchId) return
+    if (inFlight.current || !batches) return
     inFlight.current = true
     setBusy(true)
     setError(null)
     try {
-      const result = await enqueueCsvBatchFn({
-        data: { batchId, label: label.trim(), targetAction: target === '' ? null : target, items: batchItemsFromPreview(rows) },
+      const result = await enqueueCsvBatchesFn({
+        data: { label: label.trim(), targetAction: target === '' ? null : target, batches },
       })
       setDone(result)
       setConfirming(false)
-      setBatchId(null)
+      setBatches(null)
       await router.invalidate()
     } catch (cause) {
       setError(readableBatchError(cause))
