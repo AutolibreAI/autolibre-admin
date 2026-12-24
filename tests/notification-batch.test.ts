@@ -206,3 +206,38 @@ test('enqueueCsvBatchesSchema: una persona por lote, un lote por instante, link 
     Array.from({ length: 5_001 }, (_, i) => ({ ...item, userId: `00000000-0000-4000-8000-${String(from + i).padStart(12, '0')}` }))
   assert.equal(ok([{ ...b1, items: many(0) }, { ...b2, items: many(6_000) }]), false)
 })
+
+test('scheduleSummary: cuántos push, en cuántas fechas, desde y hasta; null si nada va programado', () => {
+  const item = { userId: U1, title: 'a', body: 'b', refs: [], link: null }
+  const batch = (sendAt: string | null, n: number) => ({ batchId: U1, sendAt, items: Array.from({ length: n }, () => item) })
+  assert.equal(B.scheduleSummary([batch(null, 3)]), null)
+  assert.deepEqual(
+    B.scheduleSummary([batch(null, 3), batch('2026-12-29 10:00', 2), batch('2026-12-29 18:30', 1), batch('2027-02-26 10:00', 4)]),
+    { pushes: 7, dates: 2, from: '29/12/2026 10:00', to: '26/02/2027 10:00' },
+  )
+})
+
+test('textos: cada problema de fila tiene el suyo, y los errores nuevos del SP', () => {
+  assert.ok(Object.values(B.BATCH_ROW_ISSUE_LABELS).every((l) => typeof l === 'string' && l !== ''))
+  assert.equal(B.readableBatchError(new Error(`ALREADY_SCHEDULED: ${U1}`)), 'Este archivo tiene envíos que ya están programados: no se cargó nada.')
+  assert.equal(B.readableBatchError(new Error('SEND_AT_IN_PAST: 2020-01-01 10:00:00')), 'Hay una fecha que ya pasó: no se cargó nada.')
+  assert.equal(B.readableBatchError(new Error(`INVALID_BATCH_LINK: ${U1}`)), 'Link inválido: tiene que ser https://wa.me/…')
+})
+
+test('un CSV como el del piloto (inventado): 110 filas, 24 fechas, varias por persona', () => {
+  const people = Array.from({ length: 40 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`)
+  const lines = Array.from({ length: 110 }, (_, i) => {
+    const day = new Date(Date.UTC(2026, 11, 30 + (i % 24))).toISOString().slice(0, 10).split('-').reverse().join('/')
+    return `${day},10:00,${people[i % 40]},Título ${i},"Cuerpo, con coma ${i}",${LINK},AA000AA,demo,${i % 3}`
+  })
+  const csv = ['fecha_envio,hora,user_id,titulo,cuerpo,objetivo,patente,segmento,aviso', ...lines].join('\r\n')
+  const byId = new Map(people.map((id, i) => [id, { id, email: null, name: null, pushTokens: i % 4 === 0 ? 0 : 1 }]))
+  const rows = B.previewBatchRows(B.parseBatchCsv(csv).rows, { byId, byEmail: new Map() }, NOW)
+  assert.deepEqual([rows.length, rows.filter((r) => r.ok).length], [110, 110])
+  assert.deepEqual(B.batchTargetFromRows(rows), { target: null, conflict: false })
+
+  const batches = B.groupBatches(rows, () => crypto.randomUUID())
+  assert.equal(batches.length, 24)
+  assert.deepEqual(B.scheduleSummary(batches), { pushes: 110, dates: 24, from: '30/12/2026 10:00', to: '22/01/2027 10:00' })
+  assert.ok(B.enqueueCsvBatchesSchema.safeParse({ label: 'Demo', targetAction: null, batches }).success)
+})

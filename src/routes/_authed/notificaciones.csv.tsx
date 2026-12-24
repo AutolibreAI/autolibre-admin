@@ -16,10 +16,12 @@ import {
   BATCH_TITLE_MAX,
   batchTargetFromRows,
   brevoRows,
+  formatSendAt,
   groupBatches,
   parseBatchCsv,
   previewBatchRows,
   readableBatchError,
+  scheduleSummary,
   type BatchPreviewRow,
   type EnqueueCsvBatchesInput,
   type EnqueueCsvBatchesResult,
@@ -34,6 +36,9 @@ import { cn } from '~/lib/utils'
  * `cuerpo` y `objetivo` opcional. Se valida todo antes de confirmar (largos,
  * usuario existente, dispositivo, repetidos) y se encola con el mismo SP que
  * Sin Fotomultas; lo entrega el cron del backend (hasta 15 min).
+ *
+ * Con `fecha_envio` y `hora` (migración 058) la fila queda programada, y con un
+ * link de WhatsApp el aviso lo abre al tocarlo: un lote por instante de envío.
  *
  * Reemplaza mandar las push de multas una por una con «Nueva notificación»
  * (que manda el MISMO texto a todos).
@@ -132,6 +137,10 @@ function CsvComposer() {
 
   const okRows = rows?.filter((r) => r.ok) ?? []
   const withToken = okRows.filter((r) => r.hasToken).length
+  const immediate = okRows.filter((r) => r.sendAt === null)
+  const immediateWithToken = immediate.filter((r) => r.hasToken).length
+  const immediateWithoutToken = immediate.length - immediateWithToken
+  const schedule = batches ? scheduleSummary(batches) : null
   const withoutToken = okRows.length - withToken
   const bad = (rows?.length ?? 0) - okRows.length
 
@@ -176,7 +185,7 @@ function CsvComposer() {
           {fileName ? 'Elegir otro CSV' : 'Elegir CSV'}
         </Button>
         <span className="text-sm text-muted-foreground">
-          {fileName ?? `Columnas: user_id (o email), titulo (≤ ${BATCH_TITLE_MAX}), cuerpo (≤ ${BATCH_BODY_MAX}), objetivo (opcional).`}
+          {fileName ?? `Columnas: user_id (o email), titulo (≤ ${BATCH_TITLE_MAX}), cuerpo (≤ ${BATCH_BODY_MAX}), objetivo (opcional). Opcionales: fecha_envio (DD/MM/AAAA), hora (HH:MM, hora argentina) y un link de WhatsApp en objetivo o link.`}
         </span>
       </div>
       {parseError ? <p className="text-sm text-status-yellow">{parseError}</p> : null}
@@ -223,7 +232,16 @@ function CsvComposer() {
                     </TableCell>
                     <TableCell className="text-xs">
                       {r.ok ? (
-                        r.hasToken ? (
+                        r.sendAt ? (
+                          <>
+                            <span className="text-status-green">Sale el {formatSendAt(r.sendAt)}</span>
+                            {r.hasToken ? null : (
+                              <div className="text-status-yellow">
+                                Sin dispositivo hoy: si para esa fecha tiene la app, le llega
+                              </div>
+                            )}
+                          </>
+                        ) : r.hasToken ? (
                           <span className="text-status-green">Con dispositivo</span>
                         ) : (
                           <span className="text-status-yellow">Sin dispositivo: no le llega el push</span>
@@ -262,8 +280,16 @@ function CsvComposer() {
 
           {confirming ? (
             <div className="rounded-md border border-status-yellow/30 bg-status-yellow-bg p-3 text-xs text-status-yellow">
-              Se encolan {formatInt(withToken)} push personalizados («{label.trim()}»). Salen en el próximo tick del
-              backend (hasta 15 minutos). {withoutToken > 0 ? `${formatInt(withoutToken)} sin dispositivo quedan marcados «sin token». ` : ''}
+              {immediate.length > 0 ? (
+                <>
+                  Se encolan {formatInt(immediateWithToken)} push personalizados («{label.trim()}»). Salen en el próximo tick del
+                  backend (hasta 15 minutos).{' '}
+                  {immediateWithoutToken > 0 ? `${formatInt(immediateWithoutToken)} sin dispositivo quedan marcados «sin token». ` : ''}
+                </>
+              ) : null}
+              {schedule
+                ? `Se programan ${formatInt(schedule.pushes)} push en ${formatInt(schedule.dates)} fechas, del ${schedule.from} al ${schedule.to}, hora argentina. `
+                : ''}
               No se puede deshacer.
               <div className="mt-2 flex gap-2">
                 <Button type="button" size="sm" disabled={busy} onClick={() => void send()}>
@@ -309,8 +335,12 @@ function CsvComposer() {
           {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
           {done ? (
             <p role="status" className="text-sm text-status-green">
-              {done.created ? 'Encolado' : 'Ese envío ya estaba encolado'}: {formatInt(done.queued)} con dispositivo ·{' '}
-              {formatInt(done.noToken)} sin token. El progreso está abajo.
+              {done.created ? 'Encolado' : 'Ese envío ya estaba encolado'}
+              {/* Lo programado se encola con o sin dispositivo: ahí ese desglose no aplica. */}
+              {immediate.length === okRows.length
+                ? `: ${formatInt(done.queued)} con dispositivo · ${formatInt(done.noToken)} sin token`
+                : ''}
+              . El progreso está abajo.
             </p>
           ) : null}
         </>

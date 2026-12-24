@@ -46,6 +46,7 @@ export function NotificationBatchList({ batches }: { batches: ReadonlyArray<Noti
                   ) : (
                     <span className="font-medium">{b.label}</span>
                   )}
+                  {b.scheduledAt ? <div className="text-xs">Programado para {formatDateTimeBuenosAires(b.scheduledAt)}</div> : null}
                   <div className="text-xs text-muted-foreground">
                     {SOURCE_LABEL[b.source]} · {formatDateTimeBuenosAires(b.createdAt)} · {b.createdBy ?? 'alguien'}
                     {b.targetAction

@@ -204,8 +204,9 @@ export type BatchRowIssue =
   | 'invalid_send_at'
   | 'send_at_in_past'
 
-/** `null` = texto pendiente de aprobación (AUT-202). */
-export const BATCH_ROW_ISSUE_LABELS: Record<BatchRowIssue, string | null> = {
+const INVALID_LINK_TEXT = 'Link inválido: tiene que ser https://wa.me/…'
+
+export const BATCH_ROW_ISSUE_LABELS: Record<BatchRowIssue, string> = {
   user_not_found: 'El usuario no existe',
   invalid_user_id: 'El user_id no es un uuid',
   title_empty: 'Falta el título',
@@ -214,9 +215,9 @@ export const BATCH_ROW_ISSUE_LABELS: Record<BatchRowIssue, string | null> = {
   body_too_long: `Cuerpo de más de ${BATCH_BODY_MAX} caracteres`,
   duplicate: 'Persona repetida (se manda la primera fila)',
   invalid_target: 'Objetivo desconocido',
-  invalid_link: null,
-  invalid_send_at: null,
-  send_at_in_past: null,
+  invalid_link: INVALID_LINK_TEXT,
+  invalid_send_at: 'Fecha u hora inválida (DD/MM/AAAA y HH:MM)',
+  send_at_in_past: 'La fecha ya pasó',
 }
 
 export interface BatchPreviewRow extends BatchCsvRow {
@@ -305,6 +306,29 @@ export function groupBatches(rows: ReadonlyArray<BatchPreviewRow>, newId: () => 
     }))
 }
 
+/** `2026-12-29 10:00` → `29/12/2026 10:00`, como viene en el CSV. */
+export function formatSendAt(sendAt: string): string {
+  const [day = '', time = ''] = sendAt.split(' ')
+  return `${day.split('-').reverse().join('/')} ${time}`
+}
+
+/** Lo programado de una carga, para confirmarla. `null` si todo sale ahora. */
+export function scheduleSummary(
+  batches: EnqueueCsvBatchesInput['batches'],
+): { pushes: number; dates: number; from: string; to: string } | null {
+  const scheduled = batches.flatMap((b) => (b.sendAt ? [{ sendAt: b.sendAt, pushes: b.items.length }] : []))
+  const instants = scheduled.map((b) => b.sendAt).sort()
+  const [first] = instants
+  const last = instants.at(-1)
+  if (!first || !last) return null
+  return {
+    pushes: scheduled.reduce((n, b) => n + b.pushes, 0),
+    dates: new Set(instants.map((s) => s.slice(0, 10))).size,
+    from: formatSendAt(first),
+    to: formatSendAt(last),
+  }
+}
+
 /** Para mandar por mail (Brevo) a quienes no tienen dispositivo: nombre, mail y el texto armado. */
 export function brevoRows(
   rows: ReadonlyArray<{ name: string | null; email: string | null; title: string; body: string; ref?: string | null }>,
@@ -324,6 +348,8 @@ export interface NotificationBatchSummary {
   targetAction: string | null
   createdAt: string
   createdBy: string | null
+  /** Cuándo sale. `null` = salió en el momento. */
+  scheduledAt: string | null
   items: number
   /** Sin dispositivo: no se encolaron. */
   noToken: number
@@ -348,6 +374,9 @@ export function readableBatchError(cause: unknown): string {
   if (raw.includes('INVALID_BATCH_TITLE')) return `Un título pasa los ${BATCH_TITLE_MAX} caracteres.`
   if (raw.includes('INVALID_BATCH_BODY')) return `Un cuerpo pasa los ${BATCH_BODY_MAX} caracteres.`
   if (raw.includes('BATCH_TOO_LARGE')) return `Hasta ${BATCH_MAX_ITEMS.toLocaleString('es-AR')} personas por envío.`
+  if (raw.includes('ALREADY_SCHEDULED')) return 'Este archivo tiene envíos que ya están programados: no se cargó nada.'
+  if (raw.includes('SEND_AT_IN_PAST')) return 'Hay una fecha que ya pasó: no se cargó nada.'
+  if (raw.includes('INVALID_BATCH_LINK')) return INVALID_LINK_TEXT
   if (raw.includes('SFM_NOTHING_TO_SEND')) return 'No hay pendientes para mandar.'
   return raw
 }

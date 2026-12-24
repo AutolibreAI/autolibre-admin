@@ -37,8 +37,10 @@ const db = {
   log: [] as Array<string>,
   calls: [] as Array<Call>,
   results: [] as Array<Record<string, unknown> | Error>,
+  list: [] as Array<Record<string, unknown>>,
   async query(via: string, text: string, params: Array<unknown> = []) {
     if (text.includes('to_regclass')) return [{ ok: true }]
+    if (text.includes('from ops.notification_batch b')) return db.list
     db.calls.push({ via, params })
     const next = db.results.shift()
     if (next instanceof Error) throw next
@@ -102,4 +104,11 @@ test('enqueueNotificationBatch (Sin Fotomultas): un lote que sale ahora, sin lin
   assert.equal(db.calls[0]!.params[6], null)
   assert.deepEqual(JSON.parse(db.calls[0]!.params[4] as string), [{ user_id: 'u1', title: 'a', body: 'b', refs: ['AA000AA'], link_url: null }])
   assert.deepEqual(result, { batchId: 'b1', created: true, queued: 1, noToken: 0 })
+})
+
+test('listNotificationBatches: cada lote dice para cuándo está programado', async () => {
+  const lote = { id: 'b1', source: 'csv', label: 'Piloto', target_action: null, created_at: new Date('2026-12-28T15:00:00Z'), created_by: null }
+  db.list = [{ ...lote, scheduled_at: new Date('2026-12-30T13:00:00Z') }, { ...lote, id: 'b2', scheduled_at: null }]
+  const { batches } = await R.listNotificationBatches()
+  assert.deepEqual(batches.map((b) => b.scheduledAt), ['2026-12-30T13:00:00.000Z', null])
 })

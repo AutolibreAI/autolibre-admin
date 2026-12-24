@@ -97,7 +97,8 @@ export async function resolveBatchUsers(ids: ReadonlyArray<string>, emails: Read
 }
 
 /**
- * Los lotes con su progreso, del más nuevo al más viejo. `pending` / `processed`
+ * Los lotes con su progreso, del más nuevo al más viejo; los de una misma carga,
+ * por fecha de envío. `pending` / `processed`
  * / `rejected` salen de la cola del backend (que purga lo cerrado a los 180
  * días); entregadas / leídas / fallidas, de `notifications`.
  */
@@ -110,6 +111,7 @@ export async function listNotificationBatches(limit = 30): Promise<{ available: 
     target_action: string | null
     created_at: Date
     created_by: string | null
+    scheduled_at: Date | null
     items: number | string
     no_token: number | string
     pending: number | string
@@ -121,6 +123,7 @@ export async function listNotificationBatches(limit = 30): Promise<{ available: 
   }>(
     `select b.id, b.source, b.label, b.target_action, b.created_at,
             coalesce(nullif(btrim(u.name), ''), u.email) as created_by,
+            (select min(i.scheduled_at) from ops.notification_batch_item i where i.batch_id = b.id) as scheduled_at,
             b.item_count as items,
             (select count(*) from ops.notification_batch_item i where i.batch_id = b.id and i.outcome = 'no_token') as no_token,
             (select count(*) from notification_dispatch_requests d where d.batch_id = b.id and d.status::text = 'pending') as pending,
@@ -134,7 +137,7 @@ export async function listNotificationBatches(limit = 30): Promise<{ available: 
                 and n.delivery_status::text in ('failed', 'no_token')) as failed
        from ops.notification_batch b
        left join users u on u.id = b.created_by
-      order by b.created_at desc
+      order by b.created_at desc, scheduled_at nulls first, b.id
       limit $1`,
     [limit],
   )
@@ -147,6 +150,7 @@ export async function listNotificationBatches(limit = 30): Promise<{ available: 
       targetAction: r.target_action,
       createdAt: r.created_at.toISOString(),
       createdBy: r.created_by,
+      scheduledAt: r.scheduled_at?.toISOString() ?? null,
       items: Number(r.items),
       noToken: Number(r.no_token),
       pending: Number(r.pending),
