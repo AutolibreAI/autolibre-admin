@@ -669,6 +669,46 @@ backend; `public.notifications`, también.
 - Calendario suma «Lo que salió de verdad» (30 días, `buildSentHistory`, semanas lunes a domingo) y los
   salteados por el tope. La proyección NO aplica el tope.
 
+## Lote programado y con link (058, AUT-202) — desde el 2026-12-24
+
+- **CSV**: `fecha_envio` (DD/MM/AAAA) y `hora` (HH:MM), las dos o ninguna; ninguna = sale ahora, como en la
+  055. `objetivo` tiene doble lectura: si empieza con `http://` o `https://` es el link, si no la métrica;
+  también vale la columna `link`. Las columnas de más se ignoran.
+- **La hora es de pared, de Argentina**, y viaja como texto (`2026-12-29 10:00`) hasta el SP, que la convierte
+  con `AT TIME ZONE`. Nunca armes un `Date` con ella: quedaría en la zona del navegador o del servidor.
+- **Un lote = un instante** (`groupBatches`): por eso una persona puede venir en varias fechas y sigue valiendo
+  el único `(batch_id, user_id)`. `enqueueCsvBatches` manda todos los lotes en UNA transacción: entra todo o nada.
+  Todos llevan el mismo nombre; en la lista se distinguen por «Programado para…».
+- **El link** es `https://wa.me/` + algo, ≤ 500, sin espacios. La regla está en `isBatchLink` y en el SP
+  (`INVALID_BATCH_LINK`): se tocan juntas. Va byte a byte; no lo decodifiques ni lo pases por `new URL()`.
+  Sumar otro host pide además tocar la allowlist de la app.
+- **Programado se encola aunque hoy no haya dispositivo**: la fila queda `pending` en la cola del backend hasta
+  15 minutos antes, ahí se miran las preferencias, y el token al entregar. `no_token` es sólo de lo inmediato.
+- **Subir dos veces el mismo archivo** da `ALREADY_SCHEDULED` y no escribe nada (único parcial
+  `(user_id, scheduled_at)` en `ops.notification_batch_item`). Reintentar la misma vista previa no duplica: los
+  ids de los lotes nacen con ella. Para corregir, se suben sólo las filas nuevas.
+- **El tope semanal no cuenta lo programado a futuro** (`ops.weekly_notification_count`): si lo contara, cargar
+  una campaña larga silenciaría las reglas de esas personas hasta que termine.
+- **Cancelar** no tiene pantalla. A mano, en una sola transacción y siempre con `status = 'pending'`:
+
+  ```sql
+  BEGIN;
+  WITH c AS (
+    UPDATE public.notification_dispatch_requests
+       SET status = 'rejected', reject_reason = 'cancelled', processed_at = now()
+     WHERE user_id = :u AND scheduled_at = :t AND status = 'pending'
+    RETURNING batch_id, user_id)
+  UPDATE ops.notification_batch_item i SET cancelled_at = now()
+    FROM c WHERE i.batch_id = c.batch_id AND i.user_id = c.user_id;
+  COMMIT;
+  ```
+
+- **Orden de deploy**: primero el backend con su 0194 (`link_url`). Sin esa columna la 058 falla con
+  `DISPATCH_LINK_COLUMN_MISSING` y corta el build. El código y la 058 van juntos: sin ella fallan el envío por
+  CSV, el de Sin Fotomultas y las listas de lotes.
+- Suite: `058_….test.sql`, 33/33 en una base local descartable con el esquema del backend. NO aplicada en
+  ninguna base compartida al 2026-12-24.
+
 ## Cómo verificar un cambio acá
 
 `pnpm typecheck` + `pnpm build` (en esta máquina: `& ".\node_modules\.bin\vite.CMD" build`
