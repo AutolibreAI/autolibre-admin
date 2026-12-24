@@ -1,6 +1,8 @@
 import '@tanstack/react-start/server-only'
 
 import { sql, sqlOne } from './db'
+import { partnerRatingColumns, partnerReviewsAvailable } from './partner-reviews.repo'
+import { partnerRating } from '~/lib/partner-reviews'
 import { MAX_QUOTE_PROPOSAL_SLOTS } from '~/lib/quote-proposals'
 import type { QuoteProposal, QuoteProposalItem, QuoteProposalSend, QuoteProposalsResult } from '~/lib/quote-proposals'
 
@@ -97,7 +99,7 @@ interface ProposalRow {
   resolved_phone: string | null
   resolved_hours: string | null
   partner_slug: string | null
-  rating_avg: string | null
+  rating_sum: number | null
   rating_count: number | null
   amount_min: string | null
   amount_max: string | null
@@ -141,10 +143,7 @@ function mapProposal(r: ProposalRow): QuoteProposal {
     phone: r.resolved_phone,
     hours: r.resolved_hours,
     partnerSlug: r.partner_slug,
-    partnerRating:
-      r.rating_count !== null && Number(r.rating_count) > 0 && r.rating_avg !== null
-        ? { average: Number(r.rating_avg), count: Number(r.rating_count) }
-        : null,
+    partnerRating: partnerRating(r.rating_sum, r.rating_count),
     // `numeric` llega como string. `toNum` preserva el null: "a confirmar" ≠ "sin cargo".
     amountMin: toNum(r.amount_min),
     amountMax: toNum(r.amount_max),
@@ -198,14 +197,8 @@ export async function listQuoteProposals(
          ) end as partner_slug`
       : `null::text as partner_slug`
 
-  // `partner_reviews` (backend) puede no estar: mismo guard. Se cuentan TODAS
-  // las reseñas del partner (estrellas), no sólo los comentarios aprobados.
-  const reviews = await sqlOne<{ ok: boolean }>(`select to_regclass('public.partner_reviews') is not null as ok`)
-  const ratingColumns =
-    reviews?.ok === true
-      ? `(select round(avg(r.stars)::numeric, 1) from partner_reviews r where r.partner_id = pa.id) as rating_avg,
-         (select count(*)::int from partner_reviews r where r.partner_id = pa.id) as rating_count`
-      : `null::numeric as rating_avg, null::int as rating_count`
+  // Qué reseña cuenta lo define UN solo lugar: `partner-reviews.repo.ts`.
+  const ratingColumns = partnerRatingColumns('pa.id', await partnerReviewsAvailable())
 
   const [proposalRows, sendRows, request] = await Promise.all([
     sql<ProposalRow>(

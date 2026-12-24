@@ -256,3 +256,8 @@ Get-ChildItem -Recurse dist/client -File | Select-String "partnerCoverageBoard|l
 ```
 
 Cero resultados — `~/server/partners.repo` no está en el grafo del cliente.
+
+## Columnas de reseñas (2026-12-24)
+
+Listado y Proveedores suman promedio y cantidad, ordenables. Sin reseñas es «—», nunca 0
+→ `.claude/rules/partner-reviews.md`.

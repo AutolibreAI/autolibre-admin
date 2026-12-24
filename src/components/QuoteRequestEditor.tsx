@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { useRouter } from '@tanstack/react-router'
 import { MapPin, Pencil } from 'lucide-react'
 import {
+  editQuoteRequestProblems,
   normalizeQuoteCampaign,
   quoteChannelLabel,
   readableQuoteRequestDataError,
@@ -10,14 +11,13 @@ import {
   type QuoteRequestPartsSupply,
   type QuoteRequestTiming,
 } from '~/lib/quote-requests'
-import { updateQuoteRequestFn } from '~/fn/quote-requests'
+import { identifyEditedPlateFn, updateQuoteRequestFn } from '~/fn/quote-requests'
+import { amountToInput, parseAmount } from '~/lib/amounts'
 import {
   EMPTY_TIMING,
   QuoteCampaignField,
   QuoteOriginField,
-  campaignTooLong,
   QuoteTimingFields,
-  timingIncomplete,
   timingPayload,
   type QuoteTimingState,
 } from '~/components/QuoteTimingFields'
@@ -83,7 +83,7 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
     setPlate(detail.plate ?? '')
     setVehicleText(detail.vehicleText ?? '')
     setDescription(detail.description)
-    setDeclaredAmount(detail.declaredAmount === null ? '' : String(detail.declaredAmount))
+    setDeclaredAmount(detail.declaredAmount === null ? '' : amountToInput(detail.declaredAmount))
     const t = detail.timingAndParts
     setTiming(
       t.available
@@ -104,12 +104,20 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
     setOpen(next)
   }
 
-  const canSave =
-    contactPhone.trim() !== '' &&
-    description.trim() !== '' &&
-    (!plateRequired || plate.trim() !== '') &&
-    (!detail.timingWritable || !timingIncomplete(timing)) &&
-    (!detail.campaignWritable || !campaignTooLong(campaign))
+  // Por qué no se puede guardar, campo por campo: «Guardar» apagado sin decir
+  // el motivo se lee como que el formulario se trabó (bug del 2026-12-16).
+  const problems = editQuoteRequestProblems({
+    contactPhone,
+    description,
+    plate,
+    plateRequired,
+    declaredAmount,
+    amountValid: declaredAmount.trim() === '' || parseAmount(declaredAmount) !== null,
+    timing: detail.timingWritable ? timing : null,
+    campaign: detail.campaignWritable ? campaign : null,
+  })
+  const problemList = Object.values(problems)
+  const canSave = problemList.length === 0
 
   // La campaña viaja SÓLO si cambió: guardar el resto del formulario no
   // reescribe la que mandó la web.
@@ -120,11 +128,8 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
   async function save() {
     if (!canSave || inFlight.current) return
 
-    const amount = declaredAmount.trim() === '' ? null : Number(declaredAmount)
-    if (amount !== null && (!Number.isFinite(amount) || amount < 0)) {
-      setError('El monto tiene que ser un número, 0 o más.')
-      return
-    }
+    // «180.000» son ciento ochenta mil, como en el resto del panel.
+    const amount = declaredAmount.trim() === '' ? null : parseAmount(declaredAmount)
 
     inFlight.current = true
     setBusy(true)
@@ -146,8 +151,11 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
           ...(campaignChanged ? { campaign } : {}),
         },
       })
-      await router.invalidate()
+      // Ya está guardado: se cierra ACÁ. Releer la ficha (que también le pregunta
+      // al backend) y reconocer la patente tardan, y con el panel abierto lo
+      // dejaban trabado; si se cerraba y se volvía a abrir, seguía deshabilitado.
       setOpen(false)
+      void refreshAfterSave()
     } catch (cause) {
       const raw = cause instanceof Error ? cause.message : String(cause)
       setError(readableQuoteRequestDataError(raw))
@@ -157,8 +165,26 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
     }
   }
 
+  async function refreshAfterSave() {
+    await router.invalidate()
+    // Sólo si hay una patente que reconocer. Si el operador acaba de VACIAR el
+    // vehículo, no se le vuelve a llenar.
+    const plateChanged = plate.trim().toUpperCase() !== (detail.plate ?? '')
+    const clearedVehicle = vehicleText.trim() === '' && (detail.vehicleText ?? '') !== ''
+    if (plate.trim() === '' || (clearedVehicle && !plateChanged)) return
+    const { changed } = await identifyEditedPlateFn({ data: { quoteRequestId: detail.id } }).catch(() => ({ changed: false }))
+    if (changed) await router.invalidate()
+  }
+
   return (
-    <Sheet open={open} onOpenChange={handleOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={(next) => {
+        // Mientras se guarda no se cierra: el resultado se tiene que ver.
+        if (!next && inFlight.current) return
+        handleOpenChange(next)
+      }}
+    >
       <SheetTrigger asChild>
         <Button size="sm" variant="outline" className="gap-1.5 shadow-none">
           <Pencil className="size-3.5" aria-hidden />
@@ -169,6 +195,8 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
       <SheetContent side="right" className="w-full max-w-full bg-card sm:w-[30rem]">
         <form
           className="flex h-full min-h-0 flex-col"
+          // Los motivos se dicen al lado del campo, no con el globo del navegador.
+          noValidate
           onSubmit={(e) => {
             e.preventDefault()
             void save()
@@ -186,7 +214,8 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
             {!detail.enteredManually ? (
               <p className="rounded-md border border-border bg-secondary px-3 py-2 text-xs leading-relaxed text-muted-foreground">
                 Llegó por {quoteChannelLabel(detail.channel)}. Lo que mandó la persona queda tal cual en{' '}
-                <code className="font-mono">raw_submission</code>, al pie de la ficha: editar acá no lo pisa.
+                <code className="font-mono">raw_submission</code>, al pie de la ficha, y ese original no se edita. Acá
+                corregís la copia de trabajo: es la que usan las plantillas, el despacho y las propuestas.
               </p>
             ) : null}
 
@@ -199,6 +228,7 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
                   value={contactPhone}
                   onChange={setContactPhone}
                   disabled={busy}
+                  problem={problems.contactPhone}
                   inputClassName="font-mono tabular-nums"
                 />
               </div>
@@ -237,6 +267,7 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
                 onChange={setPlate}
                 disabled={busy}
                 placeholder="AB123CD"
+                problem={problems.plate}
                 inputClassName="font-mono uppercase"
                 hint={plateRequired ? 'Obligatoria: el pedido está asociado a una cuenta de AutoLibre.' : undefined}
               />
@@ -250,15 +281,19 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
                   value={description}
                   disabled={busy}
                   rows={5}
+                  aria-invalid={problems.description ? true : undefined}
                   onChange={(e) => setDescription(e.currentTarget.value)}
                   className="min-h-28 shadow-none"
                 />
+                <Problem text={problems.description} />
               </div>
               <TextField
                 id="qre-amount"
                 label="Monto declarado"
                 optional
-                type="number"
+                inputMode="decimal"
+                placeholder="180.000"
+                problem={problems.declaredAmount}
                 value={declaredAmount}
                 onChange={setDeclaredAmount}
                 disabled={busy}
@@ -323,6 +358,12 @@ export function QuoteRequestEditor({ detail }: { detail: QuoteRequestDetail }) {
           </div>
 
           <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-4">
+            {/* El campo con el problema puede haber quedado arriba, fuera de la vista. */}
+            {problemList.length > 0 ? (
+              <p role="status" className="mr-auto text-xs text-destructive">
+                No se puede guardar: {problemList[0]}
+              </p>
+            ) : null}
             <Button type="button" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
               Cancelar
             </Button>
@@ -364,6 +405,8 @@ function TextField({
   placeholder,
   maxLength,
   hint,
+  problem,
+  inputMode,
   inputClassName,
 }: {
   id: string
@@ -372,10 +415,13 @@ function TextField({
   value: string
   onChange: (v: string) => void
   disabled?: boolean
-  type?: 'text' | 'email' | 'number'
+  type?: 'text' | 'email'
   placeholder?: string
   maxLength?: number
   hint?: string
+  /** Por qué no se puede guardar con lo que hay en este campo. */
+  problem?: string
+  inputMode?: 'decimal'
   inputClassName?: string
 }) {
   return (
@@ -392,13 +438,18 @@ function TextField({
         autoComplete="off"
         placeholder={placeholder}
         maxLength={maxLength}
-        min={type === 'number' ? 0 : undefined}
-        step={type === 'number' ? '0.01' : undefined}
+        inputMode={inputMode}
+        aria-invalid={problem ? true : undefined}
         aria-required={optional ? undefined : true}
         onChange={(e) => onChange(e.currentTarget.value)}
         className={cn('shadow-none', inputClassName)}
       />
+      <Problem text={problem} />
       {hint ? <p className="text-xs leading-relaxed text-muted-foreground">{hint}</p> : null}
     </div>
   )
+}
+
+function Problem({ text }: { text: string | undefined }) {
+  return text ? <p className="text-xs text-destructive">{text}</p> : null
 }

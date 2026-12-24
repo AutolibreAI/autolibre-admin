@@ -1,7 +1,10 @@
 import '@tanstack/react-start/server-only'
 
 import { sqlOne } from './db'
-import type { QuoteUserFlowProvenance, QuoteUserFlowSource } from '~/lib/quote-user-flow'
+import { partnerFeesAvailable } from './partner-fees.repo'
+import { listPartnerOptions } from './partners.repo'
+import { quoteProposalsAvailability } from './quote-proposals.repo'
+import type { QuoteHiredWorkshopContext, QuoteUserFlowProvenance, QuoteUserFlowSource } from '~/lib/quote-user-flow'
 
 /**
  * La PROCEDENCIA de los dos pasos del flujo de la persona: quién eligió la
@@ -130,5 +133,54 @@ export async function getQuoteUserFlowProvenance(quoteRequestId: string): Promis
     notHired: columns.notHired
       ? { available: true, reason: row.not_hired_reason, note: row.not_hired_note }
       : { available: false },
+  }
+}
+
+/**
+ * Lo que necesita «¿A qué taller fue?» al cerrar como «Fue»: si el pedido ya
+ * tiene taller (propuesta elegida o atribución de Liquidaciones), sus
+ * propuestas activas y los proveedores de la red. Cada pieza con su guard: sin
+ * ella, esa lista sale vacía.
+ */
+export async function getQuoteHiredWorkshopContext(quoteRequestId: string): Promise<QuoteHiredWorkshopContext> {
+  const [proposals, fees, options] = await Promise.all([
+    quoteProposalsAvailability(),
+    partnerFeesAvailable(),
+    listPartnerOptions(),
+  ])
+  const row = await sqlOne<{
+    selected_name: string | null
+    attributed_name: string | null
+    proposals: Array<{ id: string; partner_id: string | null; name: string }> | null
+  }>(
+    `select ${
+      proposals
+        ? `(select coalesce(pa.name, p.provider_name, 'taller sin nombre') from quote_request_proposals p
+              left join partners pa on pa.id = p.partner_id where p.id = qr.selected_proposal_id)`
+        : 'null::text'
+    } as selected_name,
+            ${
+              fees
+                ? `(select coalesce(pa.name, 'proveedor borrado') from ops.partner_fee_attribution fa
+              left join partners pa on pa.id = fa.partner_id where fa.quote_request_id = qr.id)`
+                : 'null::text'
+            } as attributed_name,
+            ${
+              proposals
+                ? `(select json_agg(json_build_object('id', p.id, 'partner_id', p.partner_id,
+                             'name', coalesce(pa.name, p.provider_name, 'taller sin nombre')) order by p.position)
+              from quote_request_proposals p left join partners pa on pa.id = p.partner_id
+             where p.quote_request_id = qr.id and p.withdrawn_at is null)`
+                : 'null::json'
+            } as proposals
+       from quote_requests qr where qr.id = $1`,
+    [quoteRequestId],
+  )
+  return {
+    selectedName: row?.selected_name ?? null,
+    attributedName: row?.attributed_name ?? null,
+    proposals: (row?.proposals ?? []).map((p) => ({ id: p.id, partnerId: p.partner_id, name: p.name })),
+    partners: options.map((o) => ({ id: o.id, name: o.name, zone: o.coverageZone })),
+    attributionAvailable: fees,
   }
 }

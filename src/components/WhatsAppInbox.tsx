@@ -17,6 +17,7 @@ import {
   readableWhatsAppInboxError,
   REPLY_STATE_LABELS,
   unreadAheadOfFeed,
+  unansweredForLabel,
   unreadCounts,
   waitingFilterUnsupported,
   waitingSinceLabel,
@@ -459,6 +460,7 @@ export function ConversationList({
   onSelect,
   emptyText = 'Todavía no hay conversaciones de WhatsApp.',
   hiddenUnread = 0,
+  showWait = false,
 }: {
   conversations: Array<WhatsAppConversation>
   activeId: string | undefined
@@ -474,6 +476,8 @@ export function ConversationList({
   emptyText?: string
   /** No leídas de esta pestaña que están en páginas sin cargar: se avisa arriba. */
   hiddenUnread?: number
+  /** Con el filtro «Sin responder»: hace cuánto espera cada una. */
+  showWait?: boolean
 }) {
   const { waiting } = useInbox()
   const showHidden = useLasting(hiddenUnread > 0, HIDDEN_UNREAD_AFTER_MS)
@@ -528,6 +532,11 @@ export function ConversationList({
                   {c.handling ? (
                     <div className="mt-0.5">
                       <HandlingBadge conversation={c} waiting={waiting.ids.has(c.id)} nowMs={nowMs} />
+                    </div>
+                  ) : null}
+                  {showWait && c.lastMessage ? (
+                    <div className="mt-0.5 text-xs font-medium text-status-yellow">
+                      {unansweredForLabel(c.lastMessage.createdAt, nowMs)}
                     </div>
                   ) : null}
                   <div className="mt-0.5 flex items-center justify-between gap-2">

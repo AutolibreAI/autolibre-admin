@@ -202,3 +202,11 @@ viene en camino); todo lo que llega pasa por `mergeConversations` / `mergeMessag
 parámetro es 400. No se hizo una búsqueda sobre lo cargado: parecería completa y no lo es. Al
 hacerlo: el número NO puede ir en una URL (ni `?whatsappQ=` ni la query al backend), y una
 conversación de clientes hoy no tiene nombre (la respuesta trae `phone` y `partners`, nada más).
+
+## El chat no se sale de la pantalla, y «Sin responder» — 2026-12-24
+
+- La grilla es `minmax(0,1fr)` con `min-w-0` en los hijos y `wrap-anywhere` en las burbujas. Con `1fr` a secas, un
+  link largo estiraba el chat y escondía «Enviar».
+- **«Sin responder»** (`whatsappUnanswered`, `isUnanswered`): el último mensaje es de la otra persona y no la atiende
+  el bot. No es «no leído». Ordena por el que espera hace más tiempo. Filtra lo YA cargado: con más páginas muestra
+  «N+» y «sobre las conversaciones cargadas». Es excluyente con «Esperando a una persona».

@@ -24,6 +24,7 @@ import {
 } from '~/components/ui/table'
 import { formatInt } from '~/lib/format'
 import { cn } from '~/lib/utils'
+import { RatingValue } from '~/components/PartnerReviews'
 import { PublicProfileIcon } from '~/components/PublicProfileLink'
 import type { PartnerListItem } from '~/lib/catalog'
 
@@ -335,6 +336,24 @@ function PartnersListado() {
                   align="right"
                   firstClick="desc"
                 />
+                <SortHeader
+                  label="Calificación"
+                  sortKey="rating"
+                  active={search.sort === 'rating'}
+                  dir={search.dir}
+                  to={TO}
+                  align="right"
+                  firstClick="desc"
+                />
+                <SortHeader
+                  label="Reseñas"
+                  sortKey="reviews"
+                  active={search.sort === 'reviews'}
+                  dir={search.dir}
+                  to={TO}
+                  align="right"
+                  firstClick="desc"
+                />
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -431,6 +450,12 @@ function Row({
         <span className={cn(partner.serviceCount === 0 && 'text-status-red')}>
           {partner.serviceCount}
         </span>
+      </TableCell>
+      <TableCell className="text-right">
+        <RatingValue rating={partner.rating} />
+      </TableCell>
+      <TableCell className="text-right tabular-nums">
+        {partner.rating ? formatInt(partner.rating.count) : <span className="text-muted-foreground">—</span>}
       </TableCell>
     </TableRow>
   )

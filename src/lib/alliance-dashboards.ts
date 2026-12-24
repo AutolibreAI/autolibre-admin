@@ -42,7 +42,13 @@ export const ALLIANCE_DASHBOARDS: ReadonlyArray<AllianceDashboardDef> = [
     url: 'https://www.chasis.com.ar/partners',
     access: 'Pide login con la cuenta de AutoLibre.',
   },
-  { key: 'asistir24', name: 'Asistir24', what: 'Asistencia mecánica.', access: 'Sin tablero todavía.' },
+  {
+    key: 'asistir24',
+    name: 'Asistir24',
+    what: 'Auxilio: intenciones, derivaciones, servicios y comisión del 15%',
+    url: 'https://claude.ai/artifact/7zWkXFXVNzYGYsNPuRyqoH',
+    access: 'Planilla de Claude: pide entrar con la cuenta de AutoLibre',
+  },
   { key: 'esquina-neumatico', name: 'La Esquina del Neumático', what: 'Neumáticos.', access: 'Sin tablero todavía.' },
   { key: 'moni', name: 'Moni', what: 'Financiación en cuotas.', access: 'Sin tablero todavía.' },
 ]

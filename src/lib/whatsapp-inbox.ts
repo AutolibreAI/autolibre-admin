@@ -714,6 +714,34 @@ export function waitingSinceLabel(handoffRequestedAt: string, nowMs: number): st
   return `esperando respuesta desde ${isSameDayBA(handoffRequestedAt, nowMs) ? 'las' : 'el'} ${when}`
 }
 
+// ── «Sin responder» (2026-12-24) ────────────────────────────────────────────
+
+/**
+ * El último mensaje es de la otra persona. NO es «no leído»: uno leído y sin
+ * contestar entra igual. Los que atiende el bot no cuentan: contesta él.
+ */
+export function isUnanswered(c: Pick<WhatsAppConversation, 'lastMessage' | 'handling'>): boolean {
+  return c.lastMessage?.direction === 'inbound' && c.handling !== 'bot'
+}
+
+/** El que espera hace más tiempo, primero. */
+export function compareLongestWait(
+  a: Pick<WhatsAppConversation, 'id' | 'lastMessage'>,
+  b: Pick<WhatsAppConversation, 'id' | 'lastMessage'>,
+): number {
+  const x = a.lastMessage?.createdAt ?? ''
+  const y = b.lastMessage?.createdAt ?? ''
+  return x === y ? a.id.localeCompare(b.id) : x < y ? -1 : 1
+}
+
+/** "sin responder hace 3 h", desde el último mensaje de la persona. */
+export function unansweredForLabel(lastMessageAt: string, nowMs: number): string {
+  const min = Math.floor((nowMs - Date.parse(lastMessageAt)) / 60_000)
+  const age =
+    min < 1 ? 'menos de 1 min' : min < 60 ? `${min} min` : min < 48 * 60 ? `${Math.floor(min / 60)} h` : `${Math.floor(min / 1440)} días`
+  return `sin responder hace ${age}`
+}
+
 export const REPLY_STATE_LABELS: Record<string, string> = {
   open: 'Ventana abierta',
   window_closed: 'Ventana cerrada',
